@@ -13,6 +13,7 @@ extern uint32_t	g_LYSendLocalDelay;        /*给蓝牙发送定位数据的间隔时间*/
 extern uint8_t ReceivelLYData;
 extern uint32_t g_ReceivelLYDataTime;
 extern uint8_t g_LYLink;
+extern uint32_t g_LYInitDelay;
 void LYParam_Init(void);
 void LYProcess(void);
 void RecLYData(uint8_t *bPtr,int32_t len);

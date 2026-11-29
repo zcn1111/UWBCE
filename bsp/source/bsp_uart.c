@@ -52,7 +52,8 @@ uint8_t g_LPUart1DirFlag;						//485方向标记 1-接收 2-发送
 //串口1重定向
 int fputc(int ch, FILE *f)
 {
-	HAL_UART_Transmit(&UART1_Handler, (uint8_t *)&ch, 1, 100);
+	if (SWITCHTYPE != 0)
+        HAL_UART_Transmit(&UART1_Handler, (uint8_t *)&ch, 1, 100);
 //	HAL_UART_Transmit(&hUART5, (uint8_t *)&ch, 1, 100);
 	return ch;
 }
@@ -536,7 +537,7 @@ void USAR_UART_IDLECallback(UART_T *_pUart)
 	
 	if(_pUart->uart == USART1)
 	{
-		HAL_UART_Abort(&UART1_Handler); 
+		HAL_UART_AbortReceive(&UART1_Handler);
 		length = _pUart->usRxBufSize - __HAL_DMA_GET_COUNTER(&UART1RxDMA_Handler);	//计算接收到的数据长度		
 		if(length > 0)
 		{

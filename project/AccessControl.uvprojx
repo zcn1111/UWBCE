@@ -562,6 +562,11 @@
               <FilePath>..\app\source\app_ly.c</FilePath>
             </File>
             <File>
+              <FileName>app_uwb_comm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\source\app_uwb_comm.c</FilePath>
+            </File>
+            <File>
               <FileName>app_gps.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\app\source\app_gps.c</FilePath>

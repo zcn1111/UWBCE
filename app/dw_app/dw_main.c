@@ -4,6 +4,7 @@
 #include "instance.h"
 #include "app_glovar.h"
 #include "app_cmd.h"
+#include "app_uwb_comm.h"
 
 uint8_t switch8 = 1;                           //拨码开关键值0b00000001
 uint8_t instance_mode = TAG;                         //设备运行角色
@@ -228,6 +229,9 @@ void ShowAnchorCoordinates(void)
 	uint8_t i;
 	uint16_t len;
 	
+    if (SWITCHTYPE == 0)
+        return;
+
 	len = 0;
 	for (i=0; i<MAX_AHCHOR_NUMBER; i++)
 	{
@@ -255,6 +259,9 @@ void ShowDevConfig(void)
 	uint16_t len;
 	char tmpstr[64]={0};
 	
+    if (SWITCHTYPE == 0)
+        return;
+
 	memset(g_DebugInfoBuf, 0x00, 1024);
 	sprintf(g_DebugInfoBuf, "========== ConfigInfo ==========\r\n");
 	len = strlen(g_DebugInfoBuf);
@@ -430,6 +437,9 @@ void ShowUserData(uint8_t recvid)
 	uint8_t user=0;
 	uint16_t len;
 	
+    if (SWITCHTYPE == 0)
+        return;
+
 	/* 判断用户字节是否存在 */
 	for (i=0; i<10; i++)
 	{
@@ -687,7 +697,8 @@ uint8_t dw_statistics(stat_info *StatInfo)
 		memset(stat_str, 0x00, 128);
 		sprintf((char*)stat_str, "OK/Total=%d/%d, rate=%2.2f\r\n", StatInfo->ok_cnt, StatInfo->total_cnt, StatInfo->okrate);
 		slen = strlen(stat_str);
-		HAL_UART_Transmit(&UART1_Handler, (uint8_t*)&stat_str, slen, 500);		//输出统计信息
+		if (SWITCHTYPE != 0)
+            HAL_UART_Transmit(&UART1_Handler, (uint8_t*)&stat_str, slen, 500);		//输出统计信息
 		StatInfo->ok_cnt = 0;
 		StatInfo->total_cnt = 0;
 	}
@@ -1086,6 +1097,9 @@ uint8_t dw_CalcDistanceOrCoordinates(uint8_t Mode)
 						g_OutputFlag.TagAbnormal = 1;	//异常点标记
 					}
 					enu_to_gps(tag_pos.x, tag_pos.y, anchor_cood[0].lat, anchor_cood[0].lon, &tag_pos.lat, &tag_pos.lon);	//ENU坐标转换GPS坐标
+                    if (instance_mode == TAG && g_OutputFlag.TagAbnormal == 0 &&
+                        anchor_cood[0].lat != 0.0 && anchor_cood[0].lon != 0.0)
+                        UwbComm_UpdatePosition(tag_pos.lon, tag_pos.lat);
 					g_OutputFlag.ShowPos = 1;	//全部数据都输出
 					g_OutputFlag.ShowRssi = 1;
 					g_OutputFlag.ShowDist = 1;
@@ -1097,7 +1111,7 @@ uint8_t dw_CalcDistanceOrCoordinates(uint8_t Mode)
 		}
 	} /* 2维测距模式 */
 	
-	if (ret)
+	if (ret && SWITCHTYPE != 0)
 	{
 		HAL_UART_Transmit(&UART_PORT, result_str, strlen, 500);		//输出测距结果
 	}
@@ -1178,6 +1192,7 @@ void dw_main(void)
 	}
 	
 	/* 测距功能实现，按角色执行基站状态机或标签状态机 */
+    UwbComm_Init();
     while(1)
     {
 		if (instance_mode == TAG)
@@ -1254,7 +1269,8 @@ void dw_main(void)
 		}
 		
 		/* 接收串口数据 */
-        if(g_Uart1.usRxCount > 0)//收到串口数据
+        UwbComm_Process();
+        if(SWITCHTYPE == 2 && g_Uart1.usRxCount > 0)//收到串口数据
         {
 			CmdRecvProcess((char*)&g_RxBuf1, '$', 1);	//数据解析 '$'数据头 需要\r\n结尾
             g_Uart1.usRxCount = 0;

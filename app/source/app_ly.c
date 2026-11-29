@@ -2,6 +2,7 @@
 #include "main.h"
 #include "bsp_eeprom.h"
 #include <stdint.h>
+#include "app_uwb_comm.h"
 uint32_t   g_LYInitDelay; 
 uint32_t	g_LYSendLocalDelay;        /*给蓝牙发送定位数据的间隔时间*/
 uint8_t g_LYLink = 0;
@@ -12,7 +13,6 @@ uint32_t g_ReceivelLYDataTime = 0;
 
 void LYParam_Init(void)
 {
-	char *q;
 	uint8_t FindEquipmentNum[EEP_UNIT_SIZE] = {0};
 	if(g_Uart1.usRxCount > 0)
 	{
@@ -39,51 +39,24 @@ void LYParam_Init(void)
 				}
 				break;
 			case 3:
-				g_LYInitErr = 0;
-
-				//如果有"ZRDW"则重新命名
-				if (strstr((const char*)g_RxBuf1,(const char*)"ZRDW"))
-				{
-					g_RecLYOkFlag = 1;
-					
-					break;
-				}	
-				else
-				{
-					uint8_t BuffFF[EEP_UNIT_SIZE];
-					memset(BuffFF, 0xFF, EEP_UNIT_SIZE);
-					memset(FindEquipmentNum, 0X00, EEP_UNIT_SIZE);
-					uint8_t ret = FindStrCopy((const char*)EquipmentNum, (char *)FindEquipmentNum, EEP_UNIT_SIZE, "DWK");
-					//如果在设备号里面未好到"DWK"，则重新命名
-					if (ret == 1)
-					{
-						g_RecLYOkFlag = 1;
-					
-						break;
-					}
-					else
-					{
-						if (!strstr((const char*)g_RxBuf1,(const char*)FindEquipmentNum))
-						{
-							g_RecLYOkFlag = 1;
-					
-							break;
-						}
-						else if (!strstr((const char*)g_RxBuf1,(const char*)BuffFF))
-						{
-							g_RecLYOkFlag = 1;
-					
-							break;
-						}
-						else
-						{
-							g_LYInitPro = 5;
-							g_RecLYOkFlag = 1;																																																																																																																				 
-					
-							break;
-						}
-					}
-				}
+                /* Query replies may contain TD+name instead of a bare OK. */
+                if (strstr((const char*)g_RxBuf1, "TD+") != NULL ||
+                    strstr((const char*)g_RxBuf1, btok) != NULL)
+                {
+                    g_RecLYOkFlag = 1;
+                    g_LYInitErr = 0;
+                }
+                else if (g_LYInitErr++ < 10)
+                {
+                    g_LYInitPro = 2;
+                    g_RecLYOkFlag = 1;
+                }
+                else
+                {
+                    g_LYInitPro = 0;
+                    g_LYInitErr = 0;
+                }
+                break;
 			case 4:			
 				if(strstr((const char*)g_RxBuf1,btok) != NULL)
 			    {
@@ -95,7 +68,7 @@ void LYParam_Init(void)
 				    if(g_LYInitErr < 10)
 					{
 						g_LYInitErr++;
-						g_LYInitPro = 4;
+						g_LYInitPro = 3;
 						g_RecLYOkFlag = 1;
 					}
 					else
@@ -116,7 +89,7 @@ void LYParam_Init(void)
 				    if(g_LYInitErr < 10)
 					{
 						g_LYInitErr++;
-						g_LYInitPro = 5;
+						g_LYInitPro = 4;
 						g_RecLYOkFlag = 1;
 					}
 					else
@@ -137,7 +110,7 @@ void LYParam_Init(void)
 				    if(g_LYInitErr < 10)
 					{
 						g_LYInitErr++;
-						g_LYInitPro = 6;
+						g_LYInitPro = 5;
 						g_RecLYOkFlag = 1;
 					}
 					else
@@ -158,7 +131,7 @@ void LYParam_Init(void)
 				    if(g_LYInitErr < 10)
 					{
 						g_LYInitErr++;
-						g_LYInitPro = 7;
+						g_LYInitPro = 6;
 						g_RecLYOkFlag = 1;
 					}
 					else
@@ -179,7 +152,7 @@ void LYParam_Init(void)
 				    if(g_LYInitErr < 10)
 					{
 						g_LYInitErr++;
-						g_LYInitPro = 8;
+						g_LYInitPro = 7;
 						g_RecLYOkFlag = 1;
 					}
 					else
@@ -299,7 +272,11 @@ void LYParam_Init(void)
 	{
 		g_LYInitDelay = TIM2->CNT;
 		if(g_LYInitErr++ < 10)
-			g_LYInitPro-=1;
+        {
+            if (g_LYInitPro > 1)
+                g_LYInitPro--;
+            g_RecLYOkFlag = 1;
+        }
 		else
 		{
 			g_LYInitPro=0;
@@ -320,10 +297,22 @@ void LYParam_Init(void)
 void RecLYData(uint8_t *bPtr,int32_t len)
 {
 	uint16_t i;
-	for(i = 0; i < len; i++)
+    uint16_t frame_len;
+	for(i = 0; (int32_t)i + 4 <= len; i++)
 	{
 		if(bPtr[i] == 0x5A && bPtr[i+1] == 0xA5 && bPtr[i+2] == 0x00 )
 		{
+            /* Validate the old command's length before looking at its checksum. */
+            switch (bPtr[i+3])
+            {
+                case 0x01: frame_len = 128; break;
+                case 0x04:
+                case 0x07: frame_len = 32; break;
+                case 0x08: frame_len = 8; break;
+                default: frame_len = 16; break;
+            }
+            if ((int32_t)i + frame_len > len)
+                break;
 			if(bPtr[i+3] == 0x01 && bPtr[i+127] == CheckSum(127, bPtr+i))                   /*电子围栏数据*/
 			{
 				if(bPtr[i+5] == 0x00) /*区域编号*/
@@ -641,6 +630,7 @@ void RYDW_GenerateCardRecord(CardInfoTable_t CardTable, uint8_t *RecordBuf, uint
 	uint8_t chksum_t;
 	
 	/* 生成记录数据头 */
+	memset(RecordBuf, 0, 16);
 	RecordBuf[0] = 0x5A;
 	RecordBuf[1] = 0xA5;
 	RecordBuf[2] = 0x01;
@@ -688,83 +678,90 @@ void RYDW_GenerateCardRecord(CardInfoTable_t CardTable, uint8_t *RecordBuf, uint
 
 void LYProcess(void)
 {
-	uint16_t g_UploadRecordLen = 0;
-	if(g_LYRturnType.ElecFence == 1)
-	{
-		ReturnEFenceToLY();		
-		g_LYRturnType.ElecFence = 0;
-	}
-	else if(g_LYRturnType.TrainAppro > 0)
-	{
-		ReturnTrainToLY();
-		g_LYRturnType.TrainAppro = 0;			
-	}
-	else if(g_LYRturnType.Uplink > 0)
-	{		
-		ReturnUplinkToLY();
-		g_LYRturnType.Uplink = 0;			
-	}
-	else if(g_LYRturnType.ConstrTime > 0) /*应答*/
-	{
-		ReturnConstrTimeToLY(); 
-		g_LYRturnType.ConstrTime = 0;		
-	}
-	else if(g_LYRturnType.WarnLEDSta > 0)
-	{
-		ReturnWarnLEDStaToLY(); 
-		g_LYRturnType.WarnLEDSta = 0;
-	}
-	else if(g_LYRturnType.RemoteControl > 0)
-	{
-		ReturnCardControlToLY(); 
-		g_LYRturnType.RemoteControl = 0;
-	}
-	else
-	{
-		if(g_LYRecLocalDataFlag == 1 &&JudgeSomeDelayInProOk(g_LYSendLocalDelay,LYSendLocalTime) == true)   /*间隔时间*/
-		{
-			memcpy((uint8_t*)&g_CardLocaData.ID, (uint8_t*)&(g_IDInFlash.IDnum),sizeof(g_IDInFlash.IDnum));			
-			g_CardLocaData.BatVoltage = g_BatVal; 
-			if(g_CarWarnFlag.all > 0)
-				g_CardLocaData.Alram.bit.Alram= 1;
-			g_CardLocaData.Alram.bit.LowPower= LowPowerWarnFlag & 0x01;
-			g_CardLocaData.Alram.bit.SOS=0 ;
-			if(g_ManualPunFlag == 2)
-			{
-				g_CardLocaData.Alram.bit.Bribe = 0x01;
-				g_ManualPunFlag = 0;
-			}
-			else
-				g_CardLocaData.Alram.bit.Bribe = 0;	
-			g_CardLocaData.AlramType = g_CarWarnFlag;          /*报警类型*/
-			g_CardLocaData.Longitude = g_tGPS.JingDu_Du*10000000 + g_tGPS.JingDu_Fen*1000/60;
-			g_CardLocaData.Latitude = g_tGPS.WeiDu_Du*10000000 + g_tGPS.WeiDu_Fen*1000/60;			
-			g_CardLocaData.PosQuality = g_PosQuality;
-			g_CardLocaData.Altitude[0] = (g_tGPS.Altitude>>16)&0xFF;
-			g_CardLocaData.Altitude[1] = (g_tGPS.Altitude>>8)&0xFF;
-			g_CardLocaData.Altitude[2] = (g_tGPS.Altitude)&0xFF;
-			g_CardLocaData.FenceOrder= 0;                //电子围栏编号
-			g_CardLocaData.CTimeOrder = 0;             //施工时间编号	
-			g_CardLocaData.ViewNumber = g_tGPS.ViewNumber;            /*卫星个数*/;             //星数
-			g_CardLocaData.AreaType = g_AreaType;               //区域类型							
-			g_LoraSendOkCnt++;
-			RYDW_UpdateCardInfoTable(g_CardLocaData, g_LoraSendOkCnt, &g_CardTable);	//更新定位卡信息表/*添加自己的*/
-			RYDW_CheckCardOffline(g_LoraSendOkCnt, &g_CardTable);
-			RYDW_GenerateCardRecord(g_CardTable, g_SecTxBuf1, &g_UploadRecordLen);
-			UartSend(&g_Uart1,g_SecTxBuf1,g_UploadRecordLen);	
-			g_LYSendLocalDelay = TIM2->CNT;
-			if(g_LYAnsDataNum < 255)
-				g_LYAnsDataNum++;
-			else
-				g_LYAnsDataNum = 0;
-		}
-	}
-	
-	if (g_ServiceResponseLY > 0)
-	{
-		ReturnServiceControlToLY();
-		g_ServiceResponseLY = 0;
-	}
+    uint16_t g_UploadRecordLen = 0;
+    CardData_t upload_card = g_CardLocaData;
+    if(g_LYRturnType.ElecFence == 1)
+    {
+        ReturnEFenceToLY();
+        g_LYRturnType.ElecFence = 0;
+    }
+    else if(g_LYRturnType.TrainAppro > 0)
+    {
+        ReturnTrainToLY();
+        g_LYRturnType.TrainAppro = 0;
+    }
+    else if(g_LYRturnType.Uplink > 0)
+    {
+        ReturnUplinkToLY();
+        g_LYRturnType.Uplink = 0;
+    }
+    else if(g_LYRturnType.ConstrTime > 0) /*应答*/
+    {
+        ReturnConstrTimeToLY();
+        g_LYRturnType.ConstrTime = 0;
+    }
+    else if(g_LYRturnType.WarnLEDSta > 0)
+    {
+        ReturnWarnLEDStaToLY();
+        g_LYRturnType.WarnLEDSta = 0;
+    }
+    else if(g_LYRturnType.RemoteControl > 0)
+    {
+        ReturnCardControlToLY();
+        g_LYRturnType.RemoteControl = 0;
+    }
+    else
+    {
+        if(g_LYRecLocalDataFlag == 1 &&JudgeSomeDelayInProOk(g_LYSendLocalDelay,LYSendLocalTime) == true &&
+            (!UwbComm_Enabled() || UwbComm_FillPosition(&upload_card)))   /*间隔时间*/
+        {
+            memcpy((uint8_t*)&upload_card.ID, (uint8_t*)&(g_IDInFlash.IDnum),sizeof(g_IDInFlash.IDnum));
+            upload_card.BatVoltage = g_BatVal;
+            if(g_CarWarnFlag.all > 0)
+                upload_card.Alram.bit.Alram= 1;
+            upload_card.Alram.bit.LowPower= LowPowerWarnFlag & 0x01;
+            upload_card.Alram.bit.SOS=0 ;
+            if(g_ManualPunFlag == 2)
+            {
+                upload_card.Alram.bit.Bribe = 0x01;
+                g_ManualPunFlag = 0;
+            }
+            else
+                upload_card.Alram.bit.Bribe = 0;
+            upload_card.AlramType = g_CarWarnFlag;          /*报警类型*/
+            if (!UwbComm_Enabled())
+            {
+                upload_card.Longitude = g_tGPS.JingDu_Du*10000000 + g_tGPS.JingDu_Fen*1000/60;
+                upload_card.Latitude = g_tGPS.WeiDu_Du*10000000 + g_tGPS.WeiDu_Fen*1000/60;
+                upload_card.PosQuality = g_PosQuality;
+                upload_card.Altitude[0] = (g_tGPS.Altitude>>16)&0xFF;
+                upload_card.Altitude[1] = (g_tGPS.Altitude>>8)&0xFF;
+                upload_card.Altitude[2] = (g_tGPS.Altitude)&0xFF;
+                upload_card.ViewNumber = g_tGPS.ViewNumber;            /*卫星个数*/;             //星数
+            }
+            upload_card.FenceOrder= 0;                //电子围栏编号
+            upload_card.CTimeOrder = 0;             //施工时间编号
+            upload_card.AreaType = g_AreaType;               //区域类型
+            if (!UwbComm_Enabled())
+                g_CardLocaData = upload_card;
+            g_LoraSendOkCnt++;
+            RYDW_UpdateCardInfoTable(upload_card, g_LoraSendOkCnt, &g_CardTable);   //更新定位卡信息表/*添加自己的*/
+            RYDW_CheckCardOffline(g_LoraSendOkCnt, &g_CardTable);
+            RYDW_GenerateCardRecord(g_CardTable, g_SecTxBuf1, &g_UploadRecordLen);
+            UartSend(&g_Uart1,g_SecTxBuf1,g_UploadRecordLen);
+            g_LYSendLocalDelay = TIM2->CNT;
+            if(g_LYAnsDataNum < 255)
+                g_LYAnsDataNum++;
+            else
+                g_LYAnsDataNum = 0;
+        }
+    }
+
+    if (g_ServiceResponseLY > 0)
+    {
+        ReturnServiceControlToLY();
+        g_ServiceResponseLY = 0;
+    }
 }
 
 /************************************** 卡数据处理初始化函数 ************************************************/
@@ -773,8 +770,8 @@ void LYProcess(void)
 /******************************************************************
 函数名称: void RYDW_InitCardInfo
 功能描述: 初始化定位卡数据
-参数输入: 
-参数输出: 
+参数输入:
+参数输出:
 返 回 值: 无
 其    他: 无
 ******************************************************************/
@@ -798,7 +795,7 @@ void RYDW_InitCardInfo(CardData_t *CardInfo)
 //	CardInfo->CWarnLEDOrder = 0;
 	CardInfo->ViewNumber = 0;
 	CardInfo->AreaType = 0;
-	memset(CardInfo->Reserver, 0x00, 7);
+	memset(CardInfo->Reserver, 0x00, sizeof(CardInfo->Reserver));
 }
 /******************************************************************
 函数名称: void RYDW_InitCardTable
@@ -870,7 +867,7 @@ void RYDW_CopyCardInfo(CardData_t SrcCard, CardData_t *DestCard)
 	DestCard->ViewNumber = SrcCard.ViewNumber;
 	DestCard->AreaType = SrcCard.AreaType;
 
-	memcpy(DestCard->Reserver, SrcCard.Reserver, 6);
+	memcpy(DestCard->Reserver, SrcCard.Reserver, sizeof(DestCard->Reserver));
 }
 /******************************************************************
 函数名称: void RYDW_UpdateCardInfoTable
