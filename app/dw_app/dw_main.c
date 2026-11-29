@@ -554,18 +554,18 @@ void DW1000_init(void)
      */
 	
 	/* 使用6.8MHz配置 */
-	inst_slot_number = MAX_TAG_NUMBER_SW2_ON;
-	dwt_configure(&config1);//设置射频通信参数
-	inst_dataRate = config1.dataRate;
-	inst_ch = config1.chan;
-	inst_prf = config1.prf;
+//	inst_slot_number = MAX_TAG_NUMBER_SW2_ON;
+//	dwt_configure(&config1);//设置射频通信参数
+//	inst_dataRate = config1.dataRate;
+//	inst_ch = config1.chan;
+//	inst_prf = config1.prf;
 
 	/* 使用110KHz配置 */
-//	inst_slot_number = MAX_TAG_NUMBER_SW2_OFF;
-//	dwt_configure(&config2);//设置射频通信参数
-//	inst_dataRate = config2.dataRate;
-//	inst_ch = config2.chan;
-//	inst_prf = config2.prf;
+	inst_slot_number = MAX_TAG_NUMBER_SW2_OFF;
+	dwt_configure(&config2);//设置射频通信参数
+	inst_dataRate = config2.dataRate;
+	inst_ch = config2.chan;
+	inst_prf = config2.prf;
 	
 	/* 配置通信时间 */
     if(inst_dataRate == DWT_BR_6M8)
