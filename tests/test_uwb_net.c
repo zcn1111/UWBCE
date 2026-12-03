@@ -1,0 +1,237 @@
+/* Radio simulation drives the production scheduler, not a separate model of it. */
+#include "uwb_net.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define DEVICES 24
+#define PAN 0xdeca
+typedef struct {
+    uwb_net_t net;
+    uint64_t offset;
+    int ppm;
+    int receiving, tx_pending, airborne, generation;
+    uint64_t rx_start, rx_end, tx_time;
+    uint8_t wire[64];
+    uint16_t wire_len;
+    uwb_net_event_t events[8];
+    unsigned read,write;
+    int packet_pending,packet_generation;
+    uint64_t packet_time;
+    uwb_net_event_t packet;
+    unsigned batches,valid_batches,expected_first_samples;
+} device_t;
+static device_t devices[DEVICES];
+static uint64_t physical;
+static unsigned scenario,error_injected;
+static const double anchors[4][2]={{0,0},{10,0},{10,10},{0,10}};
+
+static uint64_t local_time(device_t *d,uint64_t t)
+{return (uint64_t)((int64_t)t+(int64_t)t*d->ppm/1000000+(int64_t)d->offset)&UWB_NET_MASK40;}
+static uint64_t physical_duration(device_t *d,int64_t local_ticks)
+{return (uint64_t)((double)local_ticks/(1.0+(double)d->ppm/1e6)+0.5);}
+static uint64_t clock_now(void *p) {return local_time((device_t *)p,physical);}
+static void push(device_t *d,const uwb_net_event_t *event)
+{
+    assert(d->write-d->read<8);d->events[d->write++%8]=*event;
+}
+static int take(void *p,uwb_net_event_t *event)
+{
+    device_t *d=p;if(d->read==d->write)return 0;*event=d->events[d->read++%8];return 1;
+}
+static void off(void *p)
+{
+    device_t *d=p;d->receiving=0;d->tx_pending=0;d->generation++;
+}
+static int send(void *p,const uint8_t *wire,uint16_t len,uint64_t marker)
+{
+    device_t *d=p;int64_t lead=uwb_net_difference(marker,clock_now(p));
+    if(lead<(int64_t)uwb_net_us(80))return 0;
+    assert(len+2<=64);d->tx_pending=1;d->airborne=0;d->receiving=0;
+    d->tx_time=physical+physical_duration(d,lead);d->wire_len=len+2;
+    memcpy(d->wire,wire,len);d->wire[len]=d->wire[len+1]=0;
+    if(wire[9]==UWB_NET_POLL) {
+        uint64_t nominal=(d->net.epoch+uwb_net_us(20000+40000U*d->net.id+
+            10000U*(wire[15]-1U)+200U))&UWB_NET_MASK40;
+        assert(llabs(uwb_net_difference(marker,nominal))<(int64_t)uwb_net_us(1));
+    }
+    return 1;
+}
+static int receive(void *p,uint64_t start,uint16_t timeout)
+{
+    device_t *d=p;int64_t lead=start?uwb_net_difference(start,clock_now(p)):0;
+    if(lead<0)return 0;
+    d->receiving=1;d->generation++;
+    d->rx_start=physical+physical_duration(d,lead);
+    d->rx_end=timeout?d->rx_start+physical_duration(d,(int64_t)timeout*UWB_NET_UUS):0;
+    return 1;
+}
+static void position(unsigned tag,double *x,double *y)
+{*x=2.0+(tag%5);*y=2.0+(tag/5);}
+static uint64_t propagation(device_t *a,device_t *b)
+{
+    device_t *tag=a->net.role==UWB_NET_TAG_ROLE?a:b;
+    device_t *anc=a->net.role==UWB_NET_ANCHOR_ROLE?a:b;
+    double x,y,dx,dy,range;
+    if(a->net.role==b->net.role)return 100;
+    position(tag->net.id,&x,&y);dx=x-anchors[anc->net.id][0];dy=y-anchors[anc->net.id][1];
+    range=sqrt(dx*dx+dy*dy+1.8*1.8);
+    return (uint64_t)(range*(499.2e6*128.0)/299702547.0+0.5);
+}
+static int dropped(device_t *source,device_t *dest)
+{
+    uint8_t fn=source->wire[9];uint32_t frame=uwb_net_get32(source->wire+11);
+    if(fn==UWB_NET_BEACON) {
+        if(scenario==1 && frame==1 && source->net.beacon_next<3)return 1;
+        if(scenario==2 && frame==1)return 1;
+        if(scenario==3 && frame==2)return 1;
+    }
+    if(scenario==4 && fn==UWB_NET_FINAL && source->net.id==0 && source->wire[15]==1 &&
+        frame==1 && dest->net.role==UWB_NET_ANCHOR_ROLE && dest->net.id==0)return 1;
+    return 0;
+}
+static void hardware(void)
+{
+    unsigned i,j;
+    uwb_net_event_t e;
+    for(i=0;i<DEVICES;i++) {
+        device_t *s=&devices[i];
+        if(s->tx_pending && !s->airborne && physical+uwb_net_us(73)>=s->tx_time) {
+            s->airborne=1;
+            for(j=0;j<DEVICES;j++) if(j!=i) {
+                device_t *d=&devices[j];uint64_t delay=propagation(s,d);
+                uint64_t preamble=s->tx_time-uwb_net_us(73)+delay;
+                uint64_t finished=s->tx_time+uwb_net_us(100)+delay;
+                if(dropped(s,d) || !d->receiving || d->rx_start>preamble ||
+                    (d->rx_end && d->rx_end<finished))continue;
+                if(d->packet_pending && d->packet_generation==d->generation) {
+                    fprintf(stderr,"overlapping packets scenario=%u dev=%u\n",scenario,j);abort();
+                }
+                memset(&d->packet,0,sizeof(d->packet));d->packet.kind=UWB_NET_RX_GOOD;
+                d->packet.length=s->wire_len;d->packet.timestamp=local_time(d,s->tx_time+delay);
+                memcpy(d->packet.data,s->wire,s->wire_len);
+                if(scenario==6 && s->wire[9]==UWB_NET_RESP && s->net.id==0 &&
+                    s->wire[15]==2 && uwb_net_get16(s->wire+5)==0 && uwb_net_get32(s->wire+11)==1)
+                    uwb_net_put32(d->packet.data+18,0); /* Valid transaction, stale result. */
+                d->packet_pending=1;d->packet_generation=d->generation;d->packet_time=finished;
+            }
+        }
+    }
+    for(i=0;i<DEVICES;i++) {
+        device_t *d=&devices[i];
+        if(d->tx_pending && d->airborne && physical>=d->tx_time+uwb_net_us(100)) {
+            memset(&e,0,sizeof(e));e.kind=UWB_NET_TX_DONE;e.timestamp=local_time(d,d->tx_time);
+            d->tx_pending=0;push(d,&e);
+        }
+        if(d->packet_pending && physical>=d->packet_time) {
+            d->packet_pending=0;
+            if(d->receiving && d->packet_generation==d->generation) {
+                d->receiving=0;push(d,&d->packet);
+            }
+        }
+        if(d->receiving && d->rx_end && physical>=d->rx_end) {
+            memset(&e,0,sizeof(e));e.kind=UWB_NET_RX_TIMEOUT;e.timestamp=clock_now(d);
+            d->receiving=0;push(d,&e);
+        }
+    }
+}
+static void inject_error(void)
+{
+    device_t *d=&devices[4];uwb_net_event_t e;uint64_t expected;
+    if(scenario!=5 || error_injected || d->net.phase!=UWB_NET_TAG_RESP_RX || d->net.resp_slot!=0)return;
+    expected=(d->net.poll_tx+1000U*UWB_NET_UUS)&UWB_NET_MASK40;
+    if(uwb_net_difference(expected,clock_now(d))>(int64_t)(150U*UWB_NET_UUS))return;
+    memset(&e,0,sizeof(e));e.kind=UWB_NET_RX_ERROR;e.timestamp=clock_now(d);
+    d->receiving=0;push(d,&e);error_injected=1;
+}
+static void check_batch(device_t *d,const uwb_net_batch_t *b)
+{
+    double distances[4],x,y,expected_x,expected_y;
+    uint8_t used[4],mask,position_mask;uint32_t t;
+    d->batches++;mask=uwb_net_fuse_batch(b,distances,used,&t);
+    if(scenario==3 && b->frame==2) {assert(mask==0);return;}
+    assert(mask==15);
+    assert(uwb_net_solve(anchors,distances,mask,1.8,&x,&y,&position_mask));
+    assert(position_mask==15);position(d->net.id,&expected_x,&expected_y);
+    assert(fabs(x-expected_x)<0.03 && fabs(y-expected_y)<0.03);
+    for(unsigned i=0;i<4;i++) {
+        unsigned expected=3;
+        if((scenario==4 || scenario==6) && b->tag==0 && b->frame==1 && i==0)expected=2;
+        if(scenario==8 && b->tag==0 && b->frame==1)expected=2;
+        assert(used[i]==expected);
+    }
+    assert(t>=20000U+(uint32_t)b->tag*40000U+200U);
+    assert(t<=20000U+(uint32_t)b->tag*40000U+20200U);
+    d->valid_batches++;
+}
+static void network_test(unsigned fault,int wrap)
+{
+    uint64_t begin=wrap?UWB_NET_MASK40-uwb_net_us(400000):uwb_net_us(100000);
+    uwb_net_port_t port;uwb_net_batch_t batch;
+    unsigned i,step,total=0;
+    scenario=fault;error_injected=0;memset(devices,0,sizeof(devices));physical=begin;
+    for(i=0;i<DEVICES;i++) {
+        device_t *d=&devices[i];d->offset=(uint64_t)i*123456789U;
+        if(scenario==7)d->ppm=(int)(i*80U/(DEVICES-1U))-40;
+        if(i==0)d->ppm=0;
+        memset(&port,0,sizeof(port));port.context=d;port.now=clock_now;port.transmit=send;
+        port.receive=receive;port.stop=off;port.event=take;
+        uwb_net_init(&d->net,&port,(uint8_t)(i<4?1:0),(uint8_t)(i<4?i:i-4),PAN,16500);
+        if(scenario==9 && i>=4)d->net.sequence=65533U;
+    }
+    for(step=0;step<95000;step++) {
+        physical=begin+uwb_net_us(step*20U);hardware();inject_error();
+        for(i=0;i<DEVICES;i++) {
+            /* A stalled main loop misses one opportunity, never sends it late. */
+            if(scenario==8 && i==4 && step>=1450 && step<1530)continue;
+            uwb_net_process(&devices[i].net);
+            if(i>=4 && uwb_net_take_batch(&devices[i].net,&batch))check_batch(&devices[i],&batch);
+        }
+    }
+    for(i=4;i<DEVICES;i++) {
+        assert(devices[i].batches==(scenario==2?1U:2U));
+        assert(devices[i].valid_batches==((scenario==2 || scenario==3)?1U:2U));
+        assert(devices[i].net.stats.poll_tx==((scenario==2 || scenario==3)?4U:
+            ((scenario==8 && i==4)?7U:8U)));
+        assert(!devices[i].net.stats.deadline && !devices[i].net.stats.tx_late);
+        total+=devices[i].batches;
+    }
+    if(scenario==5)assert(error_injected && devices[4].net.stats.rx_error);
+    printf("network scenario=%u wrap=%d batches=%u PASS\n",scenario,wrap,total);
+}
+static void unit_tests(void)
+{
+    double value,x,y;uint8_t used,mask;
+    int32_t a[]={10020,13500,10060},b[]={10020,10060,10040,13500};
+    int32_t c[]={1000,3000,5000},d[]={8100,8140},e[]={8000,9000};
+    uint8_t bytes[5];double ranges[4];
+    assert(uwb_net_us(10000)==UINT64_C(638976000));
+    assert(uwb_net_difference(10,UWB_NET_MASK40-9)==20);
+    uwb_net_put40(bytes,UINT64_C(0xabcdef1234));assert(uwb_net_get40(bytes)==UINT64_C(0xabcdef1234));
+    assert(uwb_net_fuse(a,3,300,&value,&used) && used==2 && fabs(value-10040)<1e-6);
+    assert(uwb_net_fuse(b,4,300,&value,&used) && used==3 && fabs(value-10040)<1e-6);
+    assert(!uwb_net_fuse(c,3,300,&value,&used));
+    assert(uwb_net_fuse(d,2,300,&value,&used) && fabs(value-8120)<1e-6);
+    assert(!uwb_net_fuse(e,2,300,&value,&used));
+    assert(uwb_net_fuse(a,1,300,&value,&used) && used==1);
+    assert(!uwb_net_fuse(a,0,300,&value,&used));
+    for(unsigned i=0;i<4;i++)ranges[i]=sqrt((4-anchors[i][0])*(4-anchors[i][0])+(3-anchors[i][1])*(3-anchors[i][1])+1.8*1.8);
+    assert(uwb_net_solve(anchors,ranges,15,1.8,&x,&y,&mask) && fabs(x-4)<1e-6 && fabs(y-3)<1e-6);
+    assert(!uwb_net_solve(anchors,ranges,3,1.8,&x,&y,&mask));
+    {
+        const double line[4][2]={{0,0},{1,0},{2,0},{3,0}};
+        assert(!uwb_net_solve(line,ranges,15,1.8,&x,&y,&mask));
+    }
+    ranges[0]=0.5;ranges[1]=0.5;
+    assert(!uwb_net_solve(anchors,ranges,15,1.8,&x,&y,&mask));
+    puts("units, fusion, geometry and height checks PASS");
+}
+int main(void)
+{
+    unit_tests();
+    for(unsigned s=0;s<=9;s++)network_test(s,0);
+    network_test(0,1);
+    return 0;
+}

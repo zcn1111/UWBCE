@@ -521,15 +521,23 @@ DbgResult_t Cmd_SetDevConfig(uint8_t Argc, char *Argv[])
 		{
 			if (strcasecmp(Argv[2], "tag") == 0)
 			{
+				#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
 				g_DevConfig.DeviceMode = TAG;
 				instance_mode = g_DevConfig.DeviceMode;
 				return DBGRET_OK;
+#else
+                return DBGRET_ERR_ARG_ILLEGAL;
+#endif
 			}
 			else if (strcasecmp(Argv[2], "anchor") == 0)
 			{
+				#if UWB_NETWORK_BOARD_ROLE == UWB_NET_ANCHOR_ROLE
 				g_DevConfig.DeviceMode = ANCHOR;
 				instance_mode = g_DevConfig.DeviceMode;
 				return DBGRET_OK;
+#else
+                return DBGRET_ERR_ARG_ILLEGAL;
+#endif
 			}
 			else
 			{
@@ -539,8 +547,11 @@ DbgResult_t Cmd_SetDevConfig(uint8_t Argc, char *Argv[])
 		/* 设备编号 */
 		else if (strcasecmp(Argv[1], "id") == 0)
 		{
-			cfg = atol(Argv[2]);
-			if ((cfg >= 0) && (cfg <= 3))
+			char *id_end;
+            long id_value = strtol(Argv[2], &id_end, 10);
+            if (id_end == Argv[2] || *id_end != '\0') return DBGRET_ERR_ARG_ILLEGAL;
+            cfg = (uint16_t)id_value;
+			if ((id_value >= 0) && (id_value < (UWB_NETWORK_BOARD_ROLE == TAG ? UWB_NET_TAGS : UWB_NET_ANCHORS)))
 			{
 				g_DevConfig.DeviceID = cfg;
 				dev_id = g_DevConfig.DeviceID;
@@ -657,12 +668,26 @@ DbgResult_t Cmd_SetStatMode(uint8_t Argc, char *Argv[])
 	}
 
 	g_DevConfig.StatisticsMode = (uint8_t)mode;
+#if UWB_NETWORK_ENABLED
+    uwb_network_set_diagnostics(g_DevConfig.StatisticsMode);
+#endif
 	debug_printf("Set statistic mode OK!\r\n");
 	return DBGRET_OK;
 }
 
 DbgResult_t Cmd_UwbDiag(uint8_t Argc, char *Argv[])
 {
+#if UWB_NETWORK_ENABLED
+    if(Argc>1 || (Argc==1 && strcmp(Argv[1],"0")!=0 && strcmp(Argv[1],"1")!=0))
+        return DBGRET_ERR_ARG_ILLEGAL;
+    if(Argc==1) {
+        g_DevConfig.StatisticsMode=(uint8_t)(Argv[1][0]=='1');
+        uwb_network_set_diagnostics(g_DevConfig.StatisticsMode);
+    }
+    uwb_network_diag();
+    return DBGRET_OK;
+#else
+
 	if (instance_mode != TAG && instance_mode != ANCHOR)
 	{
 		return DBGRET_ERR_OTHER;
@@ -760,6 +785,8 @@ DbgResult_t Cmd_UwbDiag(uint8_t Argc, char *Argv[])
 			(unsigned long)pclk_hz, (unsigned long)spi_div, (unsigned long)(pclk_hz / spi_div));
 	}
 	return DBGRET_OK;
+
+#endif
 }
 
 DbgResult_t Cmd_UwbSpi(uint8_t Argc, char *Argv[])

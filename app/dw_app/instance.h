@@ -8,6 +8,10 @@
 #include "deca_regs.h"
 #include "deca_types.h"
 #include "deca_spi.h"
+#include "uwb_net.h"
+
+#define UWB_NETWORK_ENABLED 1
+#define UWB_NETWORK_BOARD_ROLE 0U
 
 #include "bsp.h"
 //#include "usart.h"
@@ -36,8 +40,8 @@
 #define DEEP_SLEEP                      0       //休眠功能是否在空闲时进入低功耗休眠，主要在低功耗场景和移植情况下开启
 
 #define MAX_AHCHOR_NUMBER               4       //系统内最大基站数量，取4或者8，比如实际3个取4，实际6个取8
-#define MAX_TAG_NUMBER_SW2_OFF          5       //ULM1、LD150、ld600模块，2号拨码off时最大标签个数
-#define MAX_TAG_NUMBER_SW2_ON           1       //ULM1、LD150、ld600模块，2号拨码on时最大标签个数
+#define MAX_TAG_NUMBER_SW2_OFF          20       //ULM1、LD150、ld600模块，2号拨码off时最大标签个数
+#define MAX_TAG_NUMBER_SW2_ON           20       //ULM1、LD150、ld600模块，2号拨码on时最大标签个数
 
 /* 天线延时
  * 计算距离结果比实际距离小，需要增大距离，则减小这个数
@@ -75,8 +79,8 @@
 
 #endif
 
-#define FINAL_RX_TIMEOUT_6P8M           600
-#define RESP_RX_TIMEOUT_6P8M            450
+#define FINAL_RX_TIMEOUT_6P8M           700
+#define RESP_RX_TIMEOUT_6P8M            600
 #define FIRST_RESP_SEND_6P8M            900     //6.8M通信速率下，第一个resp消息发送延时
 #define DATA_INTERVAL_TIME_6P8M         1100    //6.8M通信速率下，相邻消息间隔时间
 #define ANC_RESP_SEND_BACK_6P8M         100     //6.8M通信速率下，基站延后发送RESP消息时间

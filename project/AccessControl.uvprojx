@@ -892,6 +892,16 @@
               <FilePath>..\app\dw_app\dw_main.c</FilePath>
             </File>
             <File>
+              <FileName>uwb_net.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\dw_app\uwb_net.c</FilePath>
+            </File>
+            <File>
+              <FileName>uwb_net_port.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\dw_app\uwb_net_port.c</FilePath>
+            </File>
+            <File>
               <FileName>instance_anchor.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\app\dw_app\instance_anchor.c</FilePath>

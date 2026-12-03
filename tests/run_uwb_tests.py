@@ -1,0 +1,48 @@
+"""Build and run the production UWB scheduler with a 24-device simulated radio.
+
+Windows: python tests/run_uwb_tests.py
+Requires Visual Studio C++ build tools and a Windows 10 SDK.
+"""
+from pathlib import Path
+import hashlib
+import os
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+VS_ROOTS = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft Visual Studio",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio"]
+compilers = sorted(p for root in VS_ROOTS if root.exists()
+                   for p in root.glob("*/*/VC/Tools/MSVC/*/bin/HostX64/x64/cl.exe"))
+if not compilers:
+    sys.exit("Visual Studio x64 C compiler not found")
+compiler = compilers[-1]
+tools = compiler.parents[3]
+sdk = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits/10"
+versions = sorted(p.name for p in (sdk / "Include").iterdir()
+                  if (p / "ucrt").is_dir() and (sdk / "Lib" / p.name / "ucrt/x64").is_dir())
+if not versions:
+    sys.exit("Windows SDK not found")
+version = versions[-1]
+environment = os.environ.copy()
+environment["PATH"] = str(compiler.parent) + os.pathsep + environment.get("PATH", "")
+environment["INCLUDE"] = os.pathsep.join(str(p) for p in (
+    tools / "include", sdk / "Include" / version / "ucrt",
+    sdk / "Include" / version / "shared", sdk / "Include" / version / "um"))
+environment["LIB"] = os.pathsep.join(str(p) for p in (
+    tools / "lib/x64", sdk / "Lib" / version / "ucrt/x64", sdk / "Lib" / version / "um/x64"))
+build = ROOT / "tests/.build"
+build.mkdir(exist_ok=True)
+peer = ROOT.parent / "UWBJZ/APP/dw_app"
+for name in ("uwb_net.h", "uwb_net.c", "uwb_net_port.c"):
+    if peer.is_dir():
+        tag_digest = hashlib.sha256((ROOT / "app/dw_app" / name).read_bytes()).digest()
+        anchor_digest = hashlib.sha256((peer / name).read_bytes()).digest()
+        if tag_digest != anchor_digest:
+            sys.exit(f"Tag and anchor copies differ: {name}")
+exe = build / "test_uwb_net.exe"
+subprocess.run([str(compiler), "/nologo", "/std:c11", "/W4", "/WX", "/O2",
+                "/I" + str(ROOT / "app/dw_app"), str(ROOT / "app/dw_app/uwb_net.c"),
+                str(ROOT / "tests/test_uwb_net.c"), "/Fo" + build.as_posix() + "/",
+                "/Fe" + str(exe)], env=environment, cwd=build, check=True)
+subprocess.run([str(exe)], env=environment, cwd=build, check=True)
