@@ -18,6 +18,17 @@ static uint32_t longitude_e7;
 static uint32_t latitude_e7;
 static uint32_t bt_retry_tick;
 
+#if UWB_BLE_TEST_DATA
+/* Longitude/latitude in 1e-7 degrees: four corners of a small test route. */
+static const uint32_t test_positions[][2] = {
+    {1163971280U, 399165270U},
+    {1163972280U, 399165270U},
+    {1163972280U, 399166270U},
+    {1163971280U, 399166270U}
+};
+static uint8_t test_position_index;
+#endif
+
 static void UwbComm_SelectPort(uint8_t mode)
 {
     /* Called between blocking sends, never from an interrupt. */
@@ -55,6 +66,9 @@ void UwbComm_Init(void)
 {
     comm_enabled = 1;
     position_valid = 0;
+#if UWB_BLE_TEST_DATA
+    test_position_index = 0;
+#endif
     key_candidate = (uint8_t)READ_KEY1_STA();
     key_stable = key_candidate;
     key_clicks = 0;
@@ -111,14 +125,33 @@ void UwbComm_UpdatePosition(double lon, double lat)
 
 uint8_t UwbComm_FillPosition(CardData_t *record)
 {
-    if (!position_valid || instance_mode != TAG || g_DevConfig.SolutionMode != 2U)
+    if (instance_mode != TAG)
+        return 0;
+
+#if UWB_BLE_TEST_DATA
+    /* Called only when the original one-second position frame is due. */
+    longitude_e7 = test_positions[test_position_index][0];
+    latitude_e7 = test_positions[test_position_index][1];
+    position_valid = 1;
+#endif
+
+    if (!position_valid || (!UWB_BLE_TEST_DATA && g_DevConfig.SolutionMode != 2U))
         return 0;
 
     record->Longitude = longitude_e7;
     record->Latitude = latitude_e7;
+#if UWB_BLE_TEST_DATA
+    record->PosQuality = 4;  /* Mock RTK fixed status for the legacy valid-fix checks. */
+#else
     record->PosQuality = 1;  /* Valid position; do not claim an RTK fixed solution. */
+#endif
     memset(record->Altitude, 0, sizeof(record->Altitude));
     record->ViewNumber = 0;  /* UWB does not measure GNSS altitude or satellites. */
+#if UWB_BLE_TEST_DATA
+    /* Advance per position frame, not per main-loop iteration or AT reply. */
+    if (++test_position_index >= sizeof(test_positions) / sizeof(test_positions[0]))
+        test_position_index = 0;
+#endif
     return 1;
 }
 
