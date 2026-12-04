@@ -1141,10 +1141,11 @@ static void dw_network_batch(void)
 {
     uwb_net_batch_t batch;
     double distances[4], xy[4][2], x=0.0, y=0.0;
-    uint8_t counts[4], mask, used_mask=0, coordinate_mask=0, i;
+    uint8_t counts[4], mask, used_mask=0, coordinate_mask=0, i, sample;
     uint32_t measured_us;
-    int valid=0, length;
-    char line[384];
+    int32_t raw[UWB_NET_ANCHORS];
+    int valid=0, length, appended;
+    char line[768];
     if (!uwb_network_take_batch(&batch)) return;
     mask=uwb_net_fuse_batch(&batch,distances,counts,&measured_us);
     for(i=0;i<4;i++) {
@@ -1173,7 +1174,25 @@ static void dw_network_batch(void)
             "UWBpos tag=%u frame=%lu t_us=%lu valid=0 mask=%02X mode=%u samples=%u/%u/%u/%u PosX=nan PosY=nan d0=%.3f d1=%.3f d2=%.3f d3=%.3f\r\n",
             batch.tag,(unsigned long)batch.frame,(unsigned long)measured_us,mask,g_DevConfig.SolutionMode,
             counts[0],counts[1],counts[2],counts[3],distances[0],distances[1],distances[2],distances[3]);
-    if(length>0 && length<(int)sizeof(line))uwb_network_write(line,(uint16_t)length);
+    if(length<=0 || length>=(int)sizeof(line))return;
+    /* Keep the position record unchanged and enqueue both records together.
+     * Raw means the accepted, calibrated RESP distances before batch fusion. */
+    appended=snprintf(line+length,sizeof(line)-(size_t)length,
+        "UWBraw tag=%u frame=%lu unit=mm",batch.tag,(unsigned long)batch.frame);
+    if(appended<=0 || appended>=(int)sizeof(line)-length)return;
+    length+=appended;
+    for(sample=0;sample<UWB_NET_SAMPLES;sample++) {
+        for(i=0;i<UWB_NET_ANCHORS;i++)
+            raw[i]=(batch.valid_mask[sample]&(1U<<i))?batch.distance_mm[sample][i]:-1;
+        appended=snprintf(line+length,sizeof(line)-(size_t)length,
+            " D%u_mask=%02X D%u=%ld/%ld/%ld/%ld",sample+1U,batch.valid_mask[sample],sample+1U,
+            (long)raw[0],(long)raw[1],(long)raw[2],(long)raw[3]);
+        if(appended<=0 || appended>=(int)sizeof(line)-length)return;
+        length+=appended;
+    }
+    if(length+2>=(int)sizeof(line))return;
+    line[length++]='\r';line[length++]='\n';
+    uwb_network_write(line,(uint16_t)length);
 }
 #endif
 

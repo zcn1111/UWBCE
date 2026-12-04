@@ -2,7 +2,12 @@
 #include "uwb_net.h"
 
 #define NET_EVENT_QUEUE 4U
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+/* One queue entry holds the paired UWBpos and UWBraw records. */
+#define NET_CONSOLE_SIZE 768U
+#else
 #define NET_CONSOLE_SIZE 384U
+#endif
 
 static uwb_net_t network;
 static uwb_net_event_t event_queue[NET_EVENT_QUEUE];
