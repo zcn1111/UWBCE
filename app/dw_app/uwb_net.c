@@ -187,7 +187,7 @@ static int tx(uwb_net_t *n,uint16_t length,uint64_t marker,uint8_t phase)
 {
     stop(n);n->phase=phase;n->scheduled_tx=marker;
     if(n->port.transmit(n->port.context,n->tx,length,marker)) return 1;
-    n->stats.tx_late++;idle(n);return 0;
+    n->stats.tx_late++;n->stats.tx_start_fail++;idle(n);return 0;
 }
 
 static int receive_between(uwb_net_t *n,uint64_t start,uint64_t end)
@@ -396,9 +396,13 @@ static void master_beacon(uwb_net_t *n,uint64_t current)
     uint64_t target,marker;
     if(n->beacon_next>=3) return;
     target=add(n->epoch,uwb_net_us(offsets[n->beacon_next]));
-    if(uwb_net_difference(current,target)<-(int64_t)uwb_net_us(500)) return;
+    /* Stopping RX and programming the radio also consume this lead time.
+     * Prepare early; the hardware marker remains at 2/7/12 ms. */
+    if(uwb_net_difference(current,target)<-(int64_t)uwb_net_us(UWB_NET_BEACON_PREPARE_US)) return;
     n->beacon_next++;
-    if(uwb_net_difference(target,current)<(int64_t)uwb_net_us(150)) {n->stats.tx_late++;return;}
+    if(uwb_net_difference(target,current)<(int64_t)uwb_net_us(150)) {
+        n->stats.tx_late++;n->stats.beacon_skip++;return;
+    }
     marker=uwb_net_tx_marker(target,n->antenna_delay);
     header(n,UWB_NET_BEACON,UWB_NET_BROADCAST,0,0);
     uwb_net_put40(n->tx+18,n->epoch);uwb_net_put40(n->tx+23,marker);
@@ -422,7 +426,8 @@ static void tag_schedule(uwb_net_t *n,uint64_t current)
     }
     if(n->attempt_next>UWB_NET_ATTEMPTS) return;
     start=range_start(n,n->id,n->attempt_next);
-    if(uwb_net_difference(current,start)<-(int64_t)uwb_net_us(500)) return;
+    /* Preparation may run before the subslot; only the fixed marker goes on air. */
+    if(uwb_net_difference(current,start)<-(int64_t)uwb_net_us(UWB_NET_POLL_PREPARE_US)) return;
     n->attempt=n->attempt_next++;n->active_sequence=++n->sequence;
     n->attempt_sequence[n->attempt-1]=n->active_sequence;
     n->resp_mask=0;memset(n->resp_rx,0,sizeof(n->resp_rx));

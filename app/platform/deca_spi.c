@@ -15,6 +15,7 @@
 #include "deca_device_api.h"
 #include "bsp_dw1000.h"
 #include "bsp_gpio.h"
+#include <string.h>
 
 /****************************************************************************//**
  *
@@ -153,7 +154,9 @@ int writetospi(uint16_t headerLength,
 {
 	if (spi_fast_enabled)
 		return spi_transfer_fast(headerLength, headerBuffer, bodyLength, bodyBuffer, NULL);
-	/* 直接使用SPI总线，保留官方驱动的header格式 */
+	/* Keep the header and body under one CS transaction. The DW1000 ISR
+	 * uses this SPI too, so defer it until after CS has returned high. */
+	decaIrqStatus_t irq_state = decamutexon();
 	DW1000_CS_LOW();
 	HAL_StatusTypeDef status = HAL_OK;
 	if (headerLength != 0)
@@ -161,6 +164,7 @@ int writetospi(uint16_t headerLength,
 	if (status == HAL_OK && bodyLength != 0)
 		status = HAL_SPI_Transmit(&hspi2, (uint8_t *)bodyBuffer, (uint16_t)bodyLength, 500);
 	DW1000_CS_HIGH();
+	decamutexoff(irq_state);
 	if (status != HAL_OK)
 		spi_transfer_errors++;
 	return status == HAL_OK ? 0 : -1;
@@ -180,8 +184,13 @@ int readfromspi(uint16_t headerLength,
 				uint8_t *readBuffer)
 {
 	if (spi_fast_enabled)
-		return spi_transfer_fast(headerLength, headerBuffer, readlength, NULL, readBuffer);
-	/* 直接使用SPI总线，保留官方驱动的header格式 */
+	{
+		int result = spi_transfer_fast(headerLength, headerBuffer, readlength, NULL, readBuffer);
+		if (result != 0 && readBuffer != NULL && readlength != 0)
+			memset(readBuffer, 0, readlength);
+		return result;
+	}
+	decaIrqStatus_t irq_state = decamutexon();
 	DW1000_CS_LOW();
 	HAL_StatusTypeDef status = HAL_OK;
 	if (headerLength != 0)
@@ -189,8 +198,12 @@ int readfromspi(uint16_t headerLength,
 	if (status == HAL_OK && readlength != 0)
 		status = HAL_SPI_Receive(&hspi2, readBuffer, (uint16_t)readlength, 500);
 	DW1000_CS_HIGH();
+	decamutexoff(irq_state);
 	if (status != HAL_OK)
+	{
 		spi_transfer_errors++;
+		if (readBuffer != NULL && readlength != 0)memset(readBuffer, 0, readlength);
+	}
 	return status == HAL_OK ? 0 : -1;
 }
 

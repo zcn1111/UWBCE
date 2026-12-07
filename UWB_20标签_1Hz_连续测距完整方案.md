@@ -1,7 +1,8 @@
 # UWB 20标签 1Hz 连续测距定位方案
 
-版本：V1.0  
-日期：2026年12月3日
+版本：V2.0 接收兼容配置
+
+日期：2026年12月4日
 
 本方案采用 DW1000 的 6.8 Mbps 模式，由 A0 在每秒开头广播同步，20 个标签按固定顺序占用空口。每个标签连续执行四次测距，每次分配 10 ms，共占用 40 ms。距离随下一次 Resp 返回，不增加独立 Report。标签在后台对本周期收到的距离剔除异常并求平均，再进行一次二维位置解算。
 
@@ -24,7 +25,7 @@
 | 独立 Report | 不使用 |
 | 后台计算 | 异常值剔除、平均值融合、二维位置解算和结果输出 |
 
-初版保持两端一致的 CH2、PRF 64 MHz、64 符号前导码、PAC8、前导码编号 10 和现用 SFD 配置。部署前完成天线延迟与基站坐标标定。不同 PHY 配置必须重新核对接收窗口。
+两端使用一致的 CH2、PRF 64 MHz、128 符号前导码、PAC8、前导码编号 10 和非标准 SFD，SFD 超时为 129。该配置增加接收捕获余量，依据 [DW1000 API Guide 的前导码、PAC 与超时配置建议](https://forum.qorvo.com/uploads/default/original/1X/8b220e1e26fea4ebd83f0b0e5ef42eb9a251310d.pdf)。部署前完成天线延迟与基站坐标标定。标签和在用基站统一升级至版本 2，原版本 1 不加入新网络；实际改善程度需实机对比验证。
 
 四次是四次测距尝试。丢包或硬件错误时记录该次失败，并按固定时间进入下一子时隙，不保证四次均得到有效距离。
 
@@ -122,12 +123,12 @@ Final = Poll + 5400 UUS
 
 ### 接收窗口
 
-发送时点固定，接收窗口可在不改变子时隙边界的前提下调整。初始窗口建议如下，所有偏移均相对本次 Poll 的时间戳：
+发送时点固定，版本 2 接收窗口提前打开并保持原关闭时点，所有偏移均相对本次 Poll 的时间戳：
 
 | 接收方及目标 | 接收起点 | 窗口长度 | 说明 |
 | --- | --- | --- | --- |
-| 标签接收 Ai 的 Resp | `(800 + 1100 × i) UUS` | 600 UUS | 比预计 Resp 时间戳提前 200 UUS |
-| 基站接收 Final | `5200 UUS` | 700 UUS | 覆盖预计的 5400 UUS Final |
+| 标签接收 Ai 的 Resp | `(700 + 1100 × i) UUS` | 700 UUS | 比预计 Resp 时间戳提前 300 UUS |
+| 基站接收 Final | `5100 UUS` | 800 UUS | 覆盖预计的 5400 UUS Final |
 
 标签最晚一份 Resp 窗口在 Poll 后 4700 UUS 截止，距离 Final 还有 700 UUS，可用于组帧和发送预约。基站 Final 窗口在 Poll 后 5900 UUS 截止，仍有时间完成计算或失败处理。
 
@@ -147,7 +148,7 @@ A0 在周期起始 20 ms 内发送三份同步数据帧，发送时间戳可设�
 
 ## 测距帧及结果归属
 
-保留 Poll、Resp、Final 的流程。实现使用版本 1，功能码为 Poll `0x51`、Resp `0x52`、Final `0x53`、Beacon `0x54`，避免旧固件应答新 Poll。协议扩展字段由两端统一编码，长度检查、偏移和版本一起更新，标签与基站需同时更新。
+保留 Poll、Resp、Final 的流程。实现使用版本 2，功能码为 Poll `0x51`、Resp `0x52`、Final `0x53`、Beacon `0x54`。版本检查隔离旧配置；帧布局不变，标签与基站需统一更新。
 
 | 消息 | 关键逻辑字段 |
 | --- | --- |
@@ -275,10 +276,10 @@ T 是可配置联调参数，需根据现场测距噪声和标签速度调整。
 #define UWB_RESP_FIRST_TX_UUS     1000UL
 #define UWB_RESP_INTERVAL_UUS     1100UL
 #define UWB_FINAL_TX_UUS          5400UL
-#define UWB_RESP_RX_ADVANCE_UUS    200UL
-#define UWB_RESP_RX_TIMEOUT_UUS    600UL
-#define UWB_FINAL_RX_START_UUS    5200UL
-#define UWB_FINAL_RX_TIMEOUT_UUS   700UL
+#define UWB_RESP_RX_ADVANCE_UUS    300UL
+#define UWB_RESP_RX_TIMEOUT_UUS    700UL
+#define UWB_FINAL_RX_START_UUS    5100UL
+#define UWB_FINAL_RX_TIMEOUT_UUS   800UL
 
 /* 融合参数 */
 #define UWB_RANGE_OUTLIER_M          0.30f
@@ -293,6 +294,7 @@ T 是可配置联调参数，需根据现场测距噪声和标签速度调整。
 | --- | --- |
 | 两工程的 `dw_app/instance.h` | 统一协议版本、20 标签容量、独立周期参数及结果编号字段 |
 | 两工程的 `dw_app/dw_main.c` | 两端统一 6.8 Mbps 配置；每标签每周期提交一次后台解算；输出改为有界异步处理 |
+| 两工程的 `dw_app/uwb_net_phy.h` | 共用 PLEN128、PAC8、SFD129 接收兼容配置 |
 | 两工程的 `dw_app/uwb_net.h` 和 `uwb_net.c` | 共用协议、同步及固定时隙调度、连续四次事务、结果缓存、融合与位置计算 |
 | 两工程的 `dw_app/uwb_net_port.c` | DW1000 回调、延迟收发、窗口内恢复、异步串口队列及诊断统计 |
 | 两工程的配置命令 | 按角色校验 ID，标签允许 0～19，基站允许 0～3 |

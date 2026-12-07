@@ -2,6 +2,7 @@
 #include "madgwick_uwb_fusion.h"
 #include "uwb_gps_transform.h"
 #include "instance.h"
+#include "uwb_net_phy.h"
 #include "app_glovar.h"
 #include "app_cmd.h"
 
@@ -473,18 +474,7 @@ void DW1000_init(void)
 //    uint8_t e2prom_data_read[EEP_UNIT_SIZE] = {0};
 //    uint8_t e2prom_data_write[EEP_UNIT_SIZE] = {0};
 
-    static dwt_config_t config1 = {             //6.8M
-        .chan = 2,                              /* Channel number. */
-        .prf = DWT_PRF_64M,                     /* Pulse repetition frequency. */
-        .txPreambLength = DWT_PLEN_64,          /* Preamble length. Used in TX only. */
-        .rxPAC = DWT_PAC8,                      /* Preamble acquisition chunk size. Used in RX only. */
-        .txCode = 10,                           /* TX preamble code. Used in TX only. */
-        .rxCode = 10,                           /* RX preamble code. Used in RX only. */
-        .nsSFD = 1,                             /* 0 to use standard SFD, 1 to use non-standard SFD. */
-        .dataRate = DWT_BR_6M8,                 /* Data rate. */
-        .phrMode = DWT_PHRMODE_STD,             /* PHY header mode. */
-        .sfdTO = (65 + DW_NS_SFD_LEN_6M8 - 8)   /* SFD timeout (preamble length + 1 + SFD length - PAC size). Used in RX only. */
-    };
+    static dwt_config_t config1 = UWB_NET_PHY_CONFIG;
 
     static dwt_config_t config2 = {                 //110K
         .chan = 2,                                  /* Channel number. */

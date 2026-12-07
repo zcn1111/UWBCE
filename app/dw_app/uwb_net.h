@@ -6,21 +6,27 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define UWB_NET_VERSION             1U
+#define UWB_NET_VERSION             2U
+#define UWB_NET_PREAMBLE_SYMBOLS    128U
+#define UWB_NET_PAC_SYMBOLS         8U
+#define UWB_NET_SFD_SYMBOLS         8U
+#define UWB_NET_SFD_TIMEOUT_SYMBOLS (UWB_NET_PREAMBLE_SYMBOLS + 1U + UWB_NET_SFD_SYMBOLS - UWB_NET_PAC_SYMBOLS)
 #define UWB_NET_TAGS                20U
 #define UWB_NET_ANCHORS             4U
 #define UWB_NET_ATTEMPTS            4U
 #define UWB_NET_SAMPLES             3U
 #define UWB_NET_SUPERFRAME_US       1000000UL
 #define UWB_NET_SYNC_US             20000UL
+#define UWB_NET_BEACON_PREPARE_US   2000UL
+#define UWB_NET_POLL_PREPARE_US     2000UL
 #define UWB_NET_TAG_US              40000UL
 #define UWB_NET_RANGE_US            10000UL
 #define UWB_NET_POLL_US             200UL
 #define UWB_NET_HARD_STOP_US        9300UL
-#define UWB_NET_RX_ADVANCE_UUS      200U
-#define UWB_NET_RESP_TIMEOUT_UUS    600U
-#define UWB_NET_FINAL_START_UUS     5200U
-#define UWB_NET_FINAL_TIMEOUT_UUS   700U
+#define UWB_NET_RX_ADVANCE_UUS      300U
+#define UWB_NET_RESP_TIMEOUT_UUS    700U
+#define UWB_NET_FINAL_START_UUS     5100U
+#define UWB_NET_FINAL_TIMEOUT_UUS   800U
 #define UWB_NET_FINAL_UUS           5400U
 #define UWB_NET_OUTLIER_MM          300L
 #define UWB_NET_MAX_DISTANCE_MM     1000000L
@@ -86,6 +92,7 @@ typedef struct {
     uint32_t final_tx, final_rx, valid_ranges, rx_timeout, rx_error;
     uint32_t tx_late, rx_late, rejected, stale_result, deadline;
     uint32_t missed_attempt, batches, batch_overrun, sync_loss;
+    uint32_t beacon_skip, tx_start_fail;
 } uwb_net_stats_t;
 
 enum {

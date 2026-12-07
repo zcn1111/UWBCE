@@ -34,15 +34,46 @@ environment["LIB"] = os.pathsep.join(str(p) for p in (
 build = ROOT / "tests/.build"
 build.mkdir(exist_ok=True)
 peer = ROOT.parent / "UWBJZ/APP/dw_app"
-for name in ("uwb_net.h", "uwb_net.c", "uwb_net_port.c"):
+for name in ("uwb_net.h", "uwb_net.c", "uwb_net_port.c", "uwb_net_phy.h"):
     if peer.is_dir():
         tag_digest = hashlib.sha256((ROOT / "app/dw_app" / name).read_bytes()).digest()
         anchor_digest = hashlib.sha256((peer / name).read_bytes()).digest()
         if tag_digest != anchor_digest:
             sys.exit(f"Tag and anchor copies differ: {name}")
+if peer.is_dir():
+    expected_spi = (ROOT / "app/platform/deca_spi.c").read_text(encoding="utf-8").replace(
+        '#include "bsp_gpio.h"', '#include "BSP_spi.h"').replace("hspi2", "hSPI3")
+    actual_spi = (ROOT.parent / "UWBJZ/APP/platform/deca_spi.c").read_text(encoding="utf-8")
+    if expected_spi != actual_spi:
+        sys.exit("Tag and anchor SPI implementations differ beyond board mapping")
 exe = build / "test_uwb_net.exe"
-subprocess.run([str(compiler), "/nologo", "/std:c11", "/W4", "/WX", "/O2",
+phy_exe = build / "test_uwb_phy.exe"
+subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
+                "/I" + str(ROOT / "tests/phy_stubs"),
+                "/I" + str(ROOT / "app/dw_app"), "/I" + str(ROOT / "app/decadriver"),
+                str(ROOT / "tests/test_uwb_phy.c"), "/Fo" + build.as_posix() + "/",
+                "/Fe" + str(phy_exe)], env=environment, cwd=build, check=True)
+subprocess.run([str(phy_exe)], env=environment, cwd=build, check=True)
+subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
                 "/I" + str(ROOT / "app/dw_app"), str(ROOT / "app/dw_app/uwb_net.c"),
                 str(ROOT / "tests/test_uwb_net.c"), "/Fo" + build.as_posix() + "/",
                 "/Fe" + str(exe)], env=environment, cwd=build, check=True)
 subprocess.run([str(exe)], env=environment, cwd=build, check=True)
+for board in (("tag", "anchor") if peer.is_dir() else ("tag",)):
+    spi_exe = build / f"test_spi_mutex_{board}.exe"
+    defines = ["/DTEST_ANCHOR_SPI"] if board == "anchor" else []
+    subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
+                    *defines, "/I" + str(ROOT / "tests/spi_stubs"),
+                    "/I" + str(ROOT / "app/decadriver"),
+                    str(ROOT / "tests/test_spi_mutex.c"), "/Fo" + build.as_posix() + "/",
+                    "/Fe" + str(spi_exe)], env=environment, cwd=build, check=True)
+    subprocess.run([str(spi_exe)], env=environment, cwd=build, check=True)
+for role in (0, 1):
+    port_exe = build / f"test_net_port_{role}.exe"
+    subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
+                    f"/DUWB_NETWORK_BOARD_ROLE={role}",
+                    "/I" + str(ROOT / "app/dw_app"), "/I" + str(ROOT / "app/decadriver"),
+                    str(ROOT / "tests/test_net_port.c"), str(ROOT / "app/dw_app/uwb_net.c"),
+                    "/Fo" + build.as_posix() + "/", "/Fe" + str(port_exe)],
+                   env=environment, cwd=build, check=True)
+    subprocess.run([str(port_exe)], env=environment, cwd=build, check=True)
