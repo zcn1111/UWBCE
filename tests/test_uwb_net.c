@@ -9,7 +9,15 @@
 #define DEVICES 24
 #define PAN 0xdeca
 /* Rounded-up PRF64 SHR duration; the longer preamble must fit every RX window. */
-#define PREAMBLE_AIR_US (((UWB_NET_PREAMBLE_SYMBOLS+UWB_NET_SFD_SYMBOLS)*1018U+999U)/1000U)
+static uint32_t preamble_us(const uwb_net_profile_t *p)
+{return ((p->preamble_symbols+p->sfd_symbols)*1018U+999U)/1000U;}
+static uint32_t payload_us(const uwb_net_profile_t *p,uint16_t length)
+{
+    uint32_t bits=8U*length;
+    uint64_t bit_ps=p->rate_kbps==850?1025640U:128210U;
+    bits+=48U*((bits+329U)/330U);
+    return (uint32_t)((21U*UINT64_C(1025640)+(uint64_t)bits*bit_ps+999999U)/1000000U);
+}
 typedef struct {
     uwb_net_t net;
     uint64_t offset;
@@ -51,7 +59,7 @@ static void off(void *p)
 static int send(void *p,const uint8_t *wire,uint16_t len,uint64_t marker)
 {
     device_t *d=p;int64_t lead=uwb_net_difference(marker,clock_now(p));
-    if(lead<(int64_t)uwb_net_us(80))return 0;
+    if(lead<(int64_t)uwb_net_us(preamble_us(d->net.profile)+80U))return 0;
     /* Model the A0 preparation/arming budget, absent from an ideal radio. */
     if(scenario==10 && wire[9]==UWB_NET_BEACON && lead<(int64_t)uwb_net_us(1000))return 0;
     /* Tag hardware also needs time for assembling and arming its Poll. */
@@ -60,16 +68,25 @@ static int send(void *p,const uint8_t *wire,uint16_t len,uint64_t marker)
     d->tx_time=physical+physical_duration(d,lead);d->wire_len=len+2;
     memcpy(d->wire,wire,len);d->wire[len]=d->wire[len+1]=0;
     if(wire[9]==UWB_NET_POLL) {
-        uint64_t nominal=(d->net.epoch+uwb_net_us(20000+40000U*d->net.id+
-            10000U*(wire[15]-1U)+200U))&UWB_NET_MASK40;
-        uint64_t subslot=(nominal-uwb_net_us(UWB_NET_POLL_US))&UWB_NET_MASK40;
+        uint64_t nominal=(d->net.epoch+uwb_net_us(UWB_NET_SYNC_US+d->net.profile->tag_us*d->net.id+
+            d->net.profile->range_us*(wire[15]-1U)+d->net.profile->poll_us))&UWB_NET_MASK40;
+        uint64_t subslot=(nominal-uwb_net_us(d->net.profile->poll_us))&UWB_NET_MASK40;
         assert(llabs(uwb_net_difference(marker,nominal))<(int64_t)uwb_net_us(1));
-        assert(uwb_net_difference(marker,subslot)>=(int64_t)uwb_net_us(PREAMBLE_AIR_US));
+        assert(uwb_net_difference(marker,subslot)>=(int64_t)uwb_net_us(preamble_us(d->net.profile)));
     }
     if(wire[9]==UWB_NET_BEACON) {
         static const uint32_t offsets[3]={2000,7000,12000};
         uint64_t nominal=(d->net.epoch+uwb_net_us(offsets[d->net.beacon_next-1U]))&UWB_NET_MASK40;
         assert(llabs(uwb_net_difference(marker,nominal))<(int64_t)uwb_net_us(1));
+    }
+    if(wire[9]!=UWB_NET_BEACON) {
+        unsigned tag=d->net.role==UWB_NET_TAG_ROLE?d->net.id:d->net.active_tag;
+        uint64_t subslot=(d->net.epoch+uwb_net_us(UWB_NET_SYNC_US+tag*d->net.profile->tag_us+
+            (wire[15]-1U)*d->net.profile->range_us))&UWB_NET_MASK40;
+        int64_t offset=uwb_net_difference(marker,subslot);
+        assert(offset>=(int64_t)uwb_net_us(preamble_us(d->net.profile)));
+        assert(offset+(int64_t)uwb_net_us(payload_us(d->net.profile,len+2U))<
+            (int64_t)uwb_net_us(d->net.profile->hard_stop_us));
     }
     return 1;
 }
@@ -116,13 +133,13 @@ static void hardware(void)
     uwb_net_event_t e;
     for(i=0;i<DEVICES;i++) {
         device_t *s=&devices[i];
-        if(s->tx_pending && !s->airborne && physical+uwb_net_us(PREAMBLE_AIR_US)>=s->tx_time) {
+        if(s->tx_pending && !s->airborne && physical+uwb_net_us(preamble_us(s->net.profile))>=s->tx_time) {
             s->airborne=1;
             for(j=0;j<DEVICES;j++) if(j!=i) {
                 device_t *d=&devices[j];uint64_t delay=propagation(s,d);
-                uint64_t preamble=s->tx_time-uwb_net_us(PREAMBLE_AIR_US)+delay;
-                uint64_t finished=s->tx_time+uwb_net_us(100)+delay;
-                if(dropped(s,d) || !d->receiving || d->rx_start>preamble ||
+                uint64_t preamble=s->tx_time-uwb_net_us(preamble_us(s->net.profile))+delay;
+                uint64_t finished=s->tx_time+uwb_net_us(payload_us(s->net.profile,s->wire_len))+delay;
+                if(s->net.profile!=d->net.profile || dropped(s,d) || !d->receiving || d->rx_start>preamble ||
                     (d->rx_end && d->rx_end<finished))continue;
                 if(d->packet_pending && d->packet_generation==d->generation) {
                     fprintf(stderr,"overlapping packets scenario=%u dev=%u\n",scenario,j);abort();
@@ -135,13 +152,17 @@ static void hardware(void)
                 if(scenario==6 && s->wire[9]==UWB_NET_RESP && s->net.id==0 &&
                     s->wire[15]==2 && uwb_net_get16(s->wire+5)==0 && uwb_net_get32(s->wire+11)==1)
                     uwb_net_put32(d->packet.data+18,0); /* Valid transaction, stale result. */
+                if((scenario==17 || scenario==18) && s->wire[9]==UWB_NET_BEACON && uwb_net_get32(s->wire+11)==1) {
+                    if(scenario==17)d->packet.data[48]^=1; /* Profile selector mismatch. */
+                    else d->packet.data[40]^=1; /* Same PHY, incompatible schedule. */
+                }
                 d->packet_pending=1;d->packet_generation=d->generation;d->packet_time=finished;
             }
         }
     }
     for(i=0;i<DEVICES;i++) {
         device_t *d=&devices[i];
-        if(d->tx_pending && d->airborne && physical>=d->tx_time+uwb_net_us(100)) {
+        if(d->tx_pending && d->airborne && physical>=d->tx_time+uwb_net_us(payload_us(d->net.profile,d->wire_len))) {
             memset(&e,0,sizeof(e));e.kind=UWB_NET_TX_DONE;e.timestamp=local_time(d,d->tx_time);
             d->tx_pending=0;push(d,&e);
         }
@@ -161,8 +182,10 @@ static void inject_error(void)
 {
     device_t *d=&devices[4];uwb_net_event_t e;uint64_t expected;
     if((scenario!=5 && scenario!=16) || error_injected || d->net.phase!=UWB_NET_TAG_RESP_RX || d->net.resp_slot!=0)return;
-    expected=(d->net.poll_tx+1000U*UWB_NET_UUS)&UWB_NET_MASK40;
-    if(uwb_net_difference(expected,clock_now(d))>(int64_t)(150U*UWB_NET_UUS))return;
+    expected=(d->net.poll_tx+d->net.profile->resp_first_uus*UWB_NET_UUS)&UWB_NET_MASK40;
+    /* Inject a recoverable error before SHR begins; 850K SHR lasts >1 ms. */
+    if(uwb_net_difference(expected,clock_now(d))>(int64_t)(scenario==5?
+        uwb_net_us(preamble_us(d->net.profile))+150U*UWB_NET_UUS:150U*UWB_NET_UUS))return;
     memset(&e,0,sizeof(e));e.kind=UWB_NET_RX_ERROR;e.timestamp=clock_now(d);
     if(scenario==16) {
         e.kind=UWB_NET_RX_RECOVERED; /* Adapter has already rearmed the same window. */
@@ -184,19 +207,23 @@ static void check_batch(device_t *d,const uwb_net_batch_t *b)
         assert(fabs(x-expected_x)<0.03 && fabs(y-expected_y)<0.03);
     }
     for(unsigned i=0;i<4;i++) {
-        unsigned expected=3;
+        unsigned expected=d->net.profile->samples;
         if(scenario==12 && i==3)expected=0;
         if(scenario==13 && i==2)expected=0;
         if(scenario==15 && (i==1 || i==2))expected=0;
-        if((scenario==4 || scenario==6) && b->tag==0 && b->frame==1 && i==0)expected=2;
-        if(scenario==8 && b->tag==0 && b->frame==1)expected=2;
+        if((scenario==4 || scenario==6) && b->tag==0 && b->frame==1 && i==0)expected=d->net.profile->samples-1U;
+        if(scenario==8 && b->tag==0 && b->frame==1)expected=d->net.profile->samples-1U;
+        if(used[i]!=expected)fprintf(stderr,"samples rate=%u scenario=%u tag=%u frame=%u anchor=%u used=%u expected=%u masks=%u/%u/%u\n",
+            d->net.profile->rate_kbps,scenario,b->tag,b->frame,i,used[i],expected,
+            b->valid_mask[0],b->valid_mask[1],b->valid_mask[2]);
         assert(used[i]==expected);
     }
-    assert(t>=20000U+(uint32_t)b->tag*40000U+200U);
-    assert(t<=20000U+(uint32_t)b->tag*40000U+20200U);
+    assert(t>=UWB_NET_SYNC_US+(uint32_t)b->tag*d->net.profile->tag_us+d->net.profile->poll_us);
+    assert(t<=UWB_NET_SYNC_US+(uint32_t)b->tag*d->net.profile->tag_us+
+        (d->net.profile->samples-1U)*d->net.profile->range_us+d->net.profile->poll_us);
     d->valid_batches++;
 }
-static void network_test(unsigned fault,int wrap)
+static void network_test(unsigned fault,int wrap,uint8_t profile_id)
 {
     uint64_t begin=wrap?UWB_NET_MASK40-uwb_net_us(400000):uwb_net_us(100000);
     uwb_net_port_t port;uwb_net_batch_t batch;
@@ -208,10 +235,10 @@ static void network_test(unsigned fault,int wrap)
         if(i==0)d->ppm=0;
         memset(&port,0,sizeof(port));port.context=d;port.now=clock_now;port.transmit=send;
         port.receive=receive;port.stop=off;port.event=take;
-        uwb_net_init(&d->net,&port,(uint8_t)(i<4?1:0),(uint8_t)(i<4?i:i-4),PAN,16500);
+        uwb_net_init_profile(&d->net,&port,(uint8_t)(i<4?1:0),(uint8_t)(i<4?i:i-4),PAN,16500,profile_id);
         if(scenario==9 && i>=4)d->net.sequence=65533U;
     }
-    for(step=0;step<95000;step++) {
+    for(step=0;step<99500;step++) {
         physical=begin+uwb_net_us(step*20U);hardware();inject_error();
         for(i=0;i<DEVICES;i++) {
             /* A stalled main loop misses one opportunity, never sends it late. */
@@ -222,12 +249,12 @@ static void network_test(unsigned fault,int wrap)
         }
     }
     for(i=4;i<DEVICES;i++) {
-        assert(devices[i].batches==((scenario==2 || scenario==14)?1U:2U));
-        assert(devices[i].valid_batches==((scenario==2 || scenario==3 || scenario==14)?1U:2U));
-        assert(devices[i].net.stats.poll_tx==((scenario==2 || scenario==3 || scenario==14)?4U:
-            ((scenario==8 && i==4)?7U:8U)));
+        assert(devices[i].batches==((scenario==2 || scenario==14 || scenario==17 || scenario==18)?1U:2U));
+        assert(devices[i].valid_batches==((scenario==2 || scenario==3 || scenario==14 || scenario==17 || scenario==18)?1U:2U));
+        assert(devices[i].net.stats.poll_tx==((scenario==2 || scenario==3 || scenario==14 || scenario==17 || scenario==18)?devices[i].net.profile->attempts:
+            2U*devices[i].net.profile->attempts-((scenario==8 && i==4)?1U:0U)));
         assert(!devices[i].net.stats.deadline && !devices[i].net.stats.tx_late);
-        if(scenario==12 || scenario==13 || scenario==15)assert(devices[i].net.stats.final_tx==8);
+        if(scenario==12 || scenario==13 || scenario==15)assert(devices[i].net.stats.final_tx==2U*devices[i].net.profile->attempts);
         {
             const uwb_net_stats_t *stats=&devices[i].net.stats;
             uint32_t responses=0;
@@ -242,7 +269,7 @@ static void network_test(unsigned fault,int wrap)
     }
     if(scenario==5 || scenario==16)assert(error_injected && devices[4].net.stats.rx_error);
     assert(devices[0].net.stats.beacon_tx==6);
-    printf("network scenario=%u wrap=%d batches=%u PASS\n",scenario,wrap,total);
+    printf("network rate=%u scenario=%u wrap=%d batches=%u PASS\n",devices[0].net.profile->rate_kbps,scenario,wrap,total);
 }
 static void unit_tests(void)
 {
@@ -274,7 +301,9 @@ static void unit_tests(void)
 int main(void)
 {
     unit_tests();
-    for(unsigned s=0;s<=16;s++)network_test(s,0);
-    network_test(0,1);
+    for(uint8_t p=0;p<=UWB_NET_PROFILE_850K;p++) {
+        for(unsigned s=0;s<=18;s++)network_test(s,0,p);
+        network_test(0,1,p);
+    }
     return 0;
 }

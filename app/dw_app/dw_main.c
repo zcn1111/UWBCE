@@ -597,7 +597,7 @@ void DW1000_init(void)
 	/* 配置基站和标签模式 */
 	g_DevConfig.DeviceMode = UWB_NETWORK_BOARD_ROLE;
 	instance_mode = g_DevConfig.DeviceMode;
-	g_DevConfig.DwConfig = config1;
+	/* Retain saved rate; uwb_network_start canonicalises the full profile. */
 //	instance_mode = ANCHOR;		//配置为基站
 //	instance_mode = TAG;		//配置为标签
 

@@ -1,5 +1,6 @@
 #include "instance.h"
 #include "uwb_net.h"
+#include "uwb_net_phy.h"
 #include <math.h>
 
 #define NET_EVENT_QUEUE 4U
@@ -270,7 +271,8 @@ static void capture_sfd_timing(uint64_t current,uint32_t status,uint32_t cycles,
         (status&(SYS_STATUS_ALL_RX_ERR|SYS_STATUS_ALL_RX_TO|SYS_STATUS_RXFCG|SYS_STATUS_RXOVRR))!=SYS_STATUS_RXSFDTO)return;
     /* Reuse the error callback's SYS_TIME read. No SPI or unit conversion here.
      * This is callback time relative to the expected Resp, not an RF timestamp. */
-    marker=(network.poll_tx+(1000U+1100U*network.resp_slot)*UWB_NET_UUS)&UWB_NET_MASK40;
+    marker=(network.poll_tx+(network.profile->resp_first_uus+
+        network.profile->resp_interval_uus*network.resp_slot)*UWB_NET_UUS)&UWB_NET_MASK40;
     offset=uwb_net_difference(current,marker);sample=&sfd_timing[network.resp_slot];
     if(!sample->count || offset<sample->offset_min)sample->offset_min=offset;
     if(!sample->count || offset>sample->offset_max)sample->offset_max=offset;
@@ -314,7 +316,8 @@ static int rearm_early_sfd(uint64_t current)
         network.phase!=UWB_NET_TAG_RESP_RX || network.resp_slot>=UWB_NET_ANCHORS ||
         sfd_window_end!=network.window_end ||
         (unsigned)network.rx_retries+(unsigned)sfd_fast_count>=2U)return 0;
-    marker=(network.poll_tx+(1000U+1100U*network.resp_slot)*UWB_NET_UUS)&UWB_NET_MASK40;
+    marker=(network.poll_tx+(network.profile->resp_first_uus+
+        network.profile->resp_interval_uus*network.resp_slot)*UWB_NET_UUS)&UWB_NET_MASK40;
     if(uwb_net_difference(marker,current)<(int64_t)(NET_SFD_FAST_LEAD_UUS*UWB_NET_UUS))return 0;
     remaining=uwb_net_difference(network.window_end,current)-(int64_t)uwb_net_us(NET_RX_ARM_GUARD_US);
     if(remaining<(int64_t)UWB_NET_UUS || remaining/UWB_NET_UUS>UINT16_MAX)return 0;
@@ -479,6 +482,10 @@ static void console_poll(void)
 void uwb_network_start(void)
 {
     uwb_net_port_t port;
+    dwt_config_t config=UWB_NET_PHY_CONFIG;
+    const uwb_net_profile_t *profile;
+    uint8_t profile_id=(uint8_t)(g_DevConfig.DwConfig.dataRate==DWT_BR_850K?
+        UWB_NET_PROFILE_850K:UWB_NET_PROFILE_6M8);
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
     unsigned timing_index;
 #endif
@@ -493,6 +500,20 @@ void uwb_network_start(void)
         }
     }
     dwt_forcetrxoff();dwt_rxreset();event_read=event_write=0;event_overrun=0;
+    profile=uwb_net_profile(profile_id);
+    if(profile_id==UWB_NET_PROFILE_850K) {
+        const dwt_config_t slow=UWB_NET_PHY_CONFIG_850K;
+        config=slow;
+    }
+    /* Keep the existing Flash structure: DwConfig.dataRate selects a canonical
+     * complete profile. Old/unrecognised saved rates fall back to 6.8M. */
+    dwt_configure(&config);g_DevConfig.DwConfig=config;
+    inst_dataRate=config.dataRate;inst_ch=config.chan;inst_prf=config.prf;
+    inst_one_slot_time=(uint8_t)(profile->range_us/1000U);
+    inst_resp_rx_timeout=profile->resp_timeout_uus;
+    inst_final_rx_timeout=profile->final_timeout_uus;
+    inst_data_interval=profile->resp_interval_uus;
+    inst_poll2final_time=(uint64_t)profile->final_uus*UWB_NET_UUS;
     radio_generation=stale_events=0;
     memset((void *)rx_errors,0,sizeof(rx_errors));
     rx_active=tx_active=0;fast_sfd_pending=0;previous_rx_bounded=0;
@@ -531,7 +552,8 @@ void uwb_network_start(void)
 #endif
     port.context=0;port.now=radio_now;port.transmit=radio_tx;port.receive=radio_rx;
     port.stop=radio_stop;port.event=radio_event;port.correct_range=correct_distance;
-    uwb_net_init(&network,&port,UWB_NETWORK_BOARD_ROLE,dev_id,g_DevConfig.PanID,g_DevConfig.AntDelay);
+    uwb_net_init_profile(&network,&port,UWB_NETWORK_BOARD_ROLE,dev_id,
+        g_DevConfig.PanID,g_DevConfig.AntDelay,profile_id);
     diagnostics=(uint8_t)(UWB_NET_LINK_STATS_ONLY || g_DevConfig.StatisticsMode!=0);
     diagnostic_tick=HAL_GetTick();
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
@@ -563,6 +585,20 @@ void uwb_network_process(void)
 int uwb_network_background_allowed(void) {return uwb_net_background_allowed(&network);}
 int uwb_network_command_allowed(void)
 {return uwb_net_background_allowed(&network) && !console_count && console_uart()->gState==HAL_UART_STATE_READY;}
+const uwb_net_profile_t *uwb_network_profile(void) {return network.profile;}
+int uwb_network_set_rate(uint16_t rate_kbps)
+{
+    uint8_t rate;
+    if(rate_kbps==850)rate=DWT_BR_850K;
+    else if(rate_kbps==6800)rate=DWT_BR_6M8;
+    else return 0;
+    if(!uwb_network_command_allowed())return 0;
+    if(g_DevConfig.DwConfig.dataRate!=rate) {
+        g_DevConfig.DwConfig.dataRate=rate;
+        uwb_network_start();
+    }
+    return 1;
+}
 int uwb_network_take_batch(uwb_net_batch_t *batch) {return uwb_net_take_batch(&network,batch);}
 const uwb_net_stats_t *uwb_network_stats(void) {return &network.stats;}
 void uwb_network_set_diagnostics(uint8_t enabled)
@@ -631,11 +667,11 @@ void uwb_network_diag(void)
         (long)last_tx_load_us,(long)last_tx_lead_us,
         (unsigned int)(last_tx_status>>32),(unsigned long)(uint32_t)last_tx_status,
         (unsigned int)deca_spi_is_fast(),(unsigned long)deca_spi_error_count(),(unsigned long)stale_events,
-        (unsigned int)UWB_NET_PREAMBLE_SYMBOLS,
-        (unsigned int)UWB_NET_SFD_TIMEOUT_FOR_ROLE(UWB_NETWORK_BOARD_ROLE),
+        (unsigned int)network.profile->preamble_symbols,
+        (unsigned int)g_DevConfig.DwConfig.sfdTO,
         /* Report the actual window for this board: TAG Resp or ANCHOR Final. */
-        (unsigned int)(UWB_NETWORK_BOARD_ROLE==UWB_NET_TAG_ROLE?UWB_NET_RX_ADVANCE_UUS:
-            UWB_NET_FINAL_UUS-UWB_NET_FINAL_START_UUS),(unsigned long)rx_guard_fallback,
+        (unsigned int)(UWB_NETWORK_BOARD_ROLE==UWB_NET_TAG_ROLE?network.profile->rx_advance_uus:
+            network.profile->final_uus-network.profile->final_start_uus),(unsigned long)rx_guard_fallback,
         (unsigned long)rx_hw_fail,(unsigned long)rx_expired);
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
     if(length>0 && length<(int)sizeof(line)) {

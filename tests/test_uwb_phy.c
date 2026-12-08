@@ -13,6 +13,7 @@
 #include "uwb_net_phy.h"
 
 static const dwt_config_t profile=UWB_NET_PHY_CONFIG;
+static const dwt_config_t slow=UWB_NET_PHY_CONFIG_850K;
 int main(void)
 {
     assert(UWB_NET_VERSION==2 && UWB_NET_PREAMBLE_SYMBOLS==64);
@@ -30,6 +31,10 @@ int main(void)
     assert(UWB_NET_FINAL_UUS==5400U && UWB_NET_FINAL_START_UUS==5100U && UWB_NET_FINAL_TIMEOUT_UUS==800U);
     assert(UWB_NET_FINAL_START_UUS+UWB_NET_FINAL_TIMEOUT_UUS==5900U);
     assert(UWB_NET_RANGE_US==10000 && UWB_NET_TAG_US==40000 && UWB_NET_ATTEMPTS==4);
+    assert(slow.chan==2 && slow.prf==DWT_PRF_64M && slow.dataRate==DWT_BR_850K);
+    assert(slow.txPreambLength==DWT_PLEN_1024 && slow.rxPAC==DWT_PAC32);
+    assert(slow.txCode==10 && slow.rxCode==10 && slow.nsSFD==1 && slow.phrMode==DWT_PHRMODE_STD);
+    assert(DW_NS_SFD_LEN_850K==16 && slow.sfdTO==1024+1+DW_NS_SFD_LEN_850K-32);
     printf("PHY v2 role=%u: PLEN64/PAC8/SFD%u, TAG Resp RX200 / ANCHOR Final RX300 and pure-SFD short TAG recovery PASS\n",
         (unsigned)UWB_NETWORK_BOARD_ROLE,(unsigned)profile.sfdTO);
     return 0;

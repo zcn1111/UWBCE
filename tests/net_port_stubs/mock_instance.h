@@ -29,6 +29,19 @@ typedef uint8_t uint8;
 #define DWT_NO_SYNC_PTRS 4
 #define DECA_SPI_LOCAL_O2 0U
 #define DWT_FF_DATA_EN 8
+#define DWT_BR_6M8 2
+#define DWT_BR_850K 1
+#define DWT_PRF_64M 2
+#define DWT_PLEN_64 0x04
+#define DWT_PLEN_1024 0x08
+#define DWT_PAC8 0
+#define DWT_PAC32 2
+#define DWT_PHRMODE_STD 0
+typedef struct {
+    uint8_t chan,prf,txPreambLength,rxPAC,txCode,rxCode,nsSFD,dataRate,phrMode;
+    uint16_t sfdTO;
+} dwt_config_t;
+void dwt_configure(dwt_config_t *);
 #define HAL_UART_STATE_READY 0
 #define HAL_OK 0
 #define UART_WORDLENGTH_9B 9
@@ -51,8 +64,10 @@ typedef struct {int gState;struct {int WordLength,Parity;} Init;} UART_HandleTyp
 typedef struct {uint32_t status;uint16_t datalength;} dwt_cb_data_t;
 typedef void (*mock_callback_t)(const dwt_cb_data_t *);
 extern UART_HandleTypeDef UART1_Handler,hUSART3;
-extern struct mock_config {uint16_t PanID,AntDelay;uint8_t DeviceMode,StatisticsMode;} g_DevConfig;
-extern uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf;
+extern struct mock_config {uint16_t PanID,AntDelay;uint8_t DeviceMode,StatisticsMode;dwt_config_t DwConfig;} g_DevConfig;
+extern uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time;
+extern uint32_t inst_resp_rx_timeout,inst_final_rx_timeout,inst_data_interval;
+extern uint64_t inst_poll2final_time;
 extern int range_status,distance_offset_cm;
 uint32_t __get_PRIMASK(void);
 void __disable_irq(void);

@@ -39,6 +39,7 @@ typedef enum
 	X("setmode",	Cmd_SetSolutionMode)	\
 	X("setshow",	Cmd_SetShowMode)		\
 	X("setstat",	Cmd_SetStatMode)		\
+	X("uwbrate",	Cmd_UwbRate)		\
 	X("uwbdiag",	Cmd_UwbDiag)		\
 	X("uwbspi",	Cmd_UwbSpi)		\
 	X("userdata",	Cmd_SetUserdata)

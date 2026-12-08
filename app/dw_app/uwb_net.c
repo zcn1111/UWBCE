@@ -3,6 +3,22 @@
 #include <math.h>
 #include <stdlib.h>
 
+static const uwb_net_profile_t profiles[2] = {
+    {UWB_NET_PROFILE_6M8, UWB_NET_ATTEMPTS, UWB_NET_SAMPLES,
+     6800, UWB_NET_PREAMBLE_SYMBOLS, UWB_NET_PAC_SYMBOLS, UWB_NET_SFD_SYMBOLS, UWB_NET_SFD_TIMEOUT_SYMBOLS,
+     UWB_NET_RANGE_US, UWB_NET_TAG_US, UWB_NET_POLL_US, UWB_NET_HARD_STOP_US, 150,
+     1000, 1100, UWB_NET_RX_ADVANCE_UUS, UWB_NET_RESP_TIMEOUT_UUS,
+     UWB_NET_FINAL_UUS, UWB_NET_FINAL_START_UUS, UWB_NET_FINAL_TIMEOUT_UUS},
+    /* 1024-symbol SHR needs >1 ms BEFORE every RMARKER, including Poll.
+     * 2 ms response spacing leaves time for the previous payload and RX setup. */
+    {UWB_NET_PROFILE_850K, 3, 2, 850, 1024, 32, 16, 1009,
+     15000, 45000, 1500, 14500, 1300,
+     2500, 2000, 1300, 2000, 11000, 9700, 2200}
+};
+
+const uwb_net_profile_t *uwb_net_profile(uint8_t id)
+{ return id<=UWB_NET_PROFILE_850K?&profiles[id]:0; }
+
 uint64_t uwb_net_us(uint32_t us)
 {
     return ((uint64_t)us * UINT64_C(319488) + 2U) / 5U;
@@ -32,18 +48,21 @@ void uwb_net_put32(uint8_t *p, uint32_t v)
 }
 void uwb_net_put40(uint8_t *p, uint64_t v) { uwb_net_put32(p,(uint32_t)v); p[4]=(uint8_t)(v >> 32); }
 
-int uwb_net_range(uint64_t pt, uint64_t rr, uint64_t ft,
-                  uint64_t pr, uint64_t rt, uint64_t fr, double *metres)
+static int range_bounded(uint64_t pt, uint64_t rr, uint64_t ft,
+                  uint64_t pr, uint64_t rt, uint64_t fr, double *metres, uint32_t max_us)
 {
     double ra=(double)((rr-pt)&UWB_NET_MASK40), rb=(double)((fr-rt)&UWB_NET_MASK40);
     double da=(double)((ft-rr)&UWB_NET_MASK40), db=(double)((rt-pr)&UWB_NET_MASK40);
-    double limit=(double)uwb_net_us(UWB_NET_RANGE_US), denominator, tof;
+    double limit=(double)uwb_net_us(max_us), denominator, tof;
     if (!metres || ra<=0 || rb<=0 || da<=0 || db<=0 || ra>limit || rb>limit || da>limit || db>limit) return 0;
     denominator=ra+rb+da+db;
     tof=(ra*rb-da*db)/denominator;
     *metres=tof * (299702547.0 / (499.2e6 * 128.0));
     return *metres>0.0 && *metres<=(double)UWB_NET_MAX_DISTANCE_MM/1000.0;
 }
+
+int uwb_net_range(uint64_t pt,uint64_t rr,uint64_t ft,uint64_t pr,uint64_t rt,uint64_t fr,double *metres)
+{ return range_bounded(pt,rr,ft,pr,rt,fr,metres,UWB_NET_RANGE_US); }
 
 int uwb_net_fuse(const int32_t *values, uint8_t count, int32_t threshold, double *value, uint8_t *used)
 {
@@ -150,9 +169,9 @@ int uwb_net_solve(const double xy[4][2],const double ranges[4],uint8_t mask,
 static uint64_t add(uint64_t a,uint64_t b) { return (a+b)&UWB_NET_MASK40; }
 static uint64_t now(uwb_net_t *n) { return n->port.now(n->port.context)&UWB_NET_MASK40; }
 static uint64_t tag_start(uwb_net_t *n,uint8_t id)
-{ return add(n->epoch,uwb_net_us(UWB_NET_SYNC_US+(uint32_t)id*UWB_NET_TAG_US)); }
+{ return add(n->epoch,uwb_net_us(UWB_NET_SYNC_US+(uint32_t)id*n->profile->tag_us)); }
 static uint64_t range_start(uwb_net_t *n,uint8_t id,uint8_t attempt)
-{ return add(tag_start(n,id),uwb_net_us((uint32_t)(attempt-1U)*UWB_NET_RANGE_US)); }
+{ return add(tag_start(n,id),uwb_net_us((uint32_t)(attempt-1U)*n->profile->range_us)); }
 
 static void stop(uwb_net_t *n) { n->port.stop(n->port.context);n->listening=0; }
 static void idle(uwb_net_t *n) { stop(n);n->phase=UWB_NET_IDLE; }
@@ -209,7 +228,7 @@ static void tag_final(uwb_net_t *n)
 {
     uint8_t a;
     if(!n->resp_mask) {idle(n);return;}
-    n->final_tx=uwb_net_tx_marker(add(n->poll_tx,UWB_NET_FINAL_UUS*UWB_NET_UUS),n->antenna_delay);
+    n->final_tx=uwb_net_tx_marker(add(n->poll_tx,n->profile->final_uus*UWB_NET_UUS),n->antenna_delay);
     header(n,UWB_NET_FINAL,UWB_NET_BROADCAST,n->attempt,n->active_sequence);
     n->tx[18]=n->resp_mask;
     uwb_net_put40(n->tx+19,n->poll_tx);uwb_net_put40(n->tx+24,n->final_tx);
@@ -221,9 +240,9 @@ static void tag_receive(uwb_net_t *n)
 {
     uint64_t expected,start;
     while(n->resp_slot<UWB_NET_ANCHORS) {
-        expected=add(n->poll_tx,(1000U+1100U*n->resp_slot)*UWB_NET_UUS);
-        start=add(expected,(UWB_NET_MASK40+1U)-UWB_NET_RX_ADVANCE_UUS*UWB_NET_UUS);
-        n->window_end=add(start,UWB_NET_RESP_TIMEOUT_UUS*UWB_NET_UUS);
+        expected=add(n->poll_tx,(n->profile->resp_first_uus+n->profile->resp_interval_uus*n->resp_slot)*UWB_NET_UUS);
+        start=add(expected,(UWB_NET_MASK40+1U)-n->profile->rx_advance_uus*UWB_NET_UUS);
+        n->window_end=add(start,n->profile->resp_timeout_uus*UWB_NET_UUS);
         n->rx_retries=0;n->phase=UWB_NET_TAG_RESP_RX;
         if(receive_between(n,start,n->window_end)) return;
         n->stats.rx_timeout++;n->resp_slot++;
@@ -246,14 +265,14 @@ static void store_result(uwb_net_t *n,const uint8_t *p,uint8_t anchor)
     uint16_t sequence=uwb_net_get16(p+23);
     int32_t distance=(int32_t)uwb_net_get32(p+26);
     if(!p[25]) return;
-    if(frame!=n->frame || attempt<1 || attempt>UWB_NET_SAMPLES || attempt>=n->attempt ||
+    if(frame!=n->frame || attempt<1 || attempt>n->profile->samples || attempt>=n->attempt ||
         sequence!=n->attempt_sequence[attempt-1] || !(n->attempt_tx_mask&(1U<<(attempt-1))) ||
         distance<=0 || distance>UWB_NET_MAX_DISTANCE_MM) {n->stats.stale_result++;return;}
     if(n->batch.valid_mask[attempt-1]&(1U<<anchor)) return;
     n->batch.distance_mm[attempt-1][anchor]=distance;
     n->batch.valid_mask[attempt-1]|=(uint8_t)(1U<<anchor);
-    n->batch.time_us[attempt-1]=UWB_NET_SYNC_US+(uint32_t)n->id*UWB_NET_TAG_US+
-        (uint32_t)(attempt-1)*UWB_NET_RANGE_US+UWB_NET_POLL_US;
+    n->batch.time_us[attempt-1]=UWB_NET_SYNC_US+(uint32_t)n->id*n->profile->tag_us+
+        (uint32_t)(attempt-1)*n->profile->range_us+n->profile->poll_us;
 }
 
 static int sync_beacon(uwb_net_t *n,const uwb_net_event_t *e)
@@ -265,10 +284,10 @@ static int sync_beacon(uwb_net_t *n,const uwb_net_event_t *e)
         uwb_net_get16(e->data+5)!=UWB_NET_BROADCAST ||
         uwb_net_get32(e->data+28)!=UWB_NET_SUPERFRAME_US ||
         uwb_net_get32(e->data+32)!=UWB_NET_SYNC_US ||
-        uwb_net_get32(e->data+36)!=UWB_NET_TAG_US ||
-        uwb_net_get32(e->data+40)!=UWB_NET_RANGE_US ||
-        e->data[44]!=UWB_NET_TAGS || e->data[45]!=UWB_NET_ATTEMPTS ||
-        uwb_net_get16(e->data+46)!=UWB_NET_POLL_US) return 0;
+        uwb_net_get32(e->data+36)!=n->profile->tag_us ||
+        uwb_net_get32(e->data+40)!=n->profile->range_us ||
+        e->data[44]!=UWB_NET_TAGS || e->data[45]!=n->profile->attempts ||
+        uwb_net_get16(e->data+46)!=n->profile->poll_us || e->data[48]!=n->profile->id) return 0;
     master_epoch=uwb_net_get40(e->data+18);master_tx=uwb_net_get40(e->data+23);
     delta=(master_tx-master_epoch)&UWB_NET_MASK40;
     if(delta>=uwb_net_us(UWB_NET_SYNC_US)) return 0;
@@ -287,11 +306,11 @@ static void anchor_poll(uwb_net_t *n,const uwb_net_event_t *e)
     uwb_net_result_t *r;
     if(!valid_header(n,e,UWB_NET_POLL,UWB_NET_POLL_LEN) || !n->synced ||
         uwb_net_get16(e->data+5)!=UWB_NET_BROADCAST || tag>=UWB_NET_TAGS ||
-        uwb_net_get32(e->data+11)!=n->frame || attempt<1 || attempt>UWB_NET_ATTEMPTS) {n->stats.rejected++;return;}
-    expected=add(range_start(n,(uint8_t)tag,attempt),uwb_net_us(UWB_NET_POLL_US));
+        uwb_net_get32(e->data+11)!=n->frame || attempt<1 || attempt>n->profile->attempts) {n->stats.rejected++;return;}
+    expected=add(range_start(n,(uint8_t)tag,attempt),uwb_net_us(n->profile->poll_us));
     if(llabs(uwb_net_difference(e->timestamp,expected))>(int64_t)uwb_net_us(250)) {n->stats.rejected++;return;}
     n->active_tag=(uint8_t)tag;n->attempt=attempt;n->active_sequence=uwb_net_get16(e->data+16);
-    n->poll_rx=e->timestamp;n->hard_end=add(range_start(n,(uint8_t)tag,attempt),uwb_net_us(UWB_NET_HARD_STOP_US));
+    n->poll_rx=e->timestamp;n->hard_end=add(range_start(n,(uint8_t)tag,attempt),uwb_net_us(n->profile->hard_stop_us));
     n->stats.poll_rx++;
     header(n,UWB_NET_RESP,tag,attempt,n->active_sequence);
     r=&n->cache[tag];
@@ -299,7 +318,7 @@ static void anchor_poll(uwb_net_t *n,const uwb_net_event_t *e)
     uwb_net_put16(n->tx+23,r->sequence);n->tx[25]=r->valid;
     uwb_net_put32(n->tx+26,(uint32_t)r->distance_mm);
     n->tx[30]=n->id;n->tx[31]=0;
-    marker=uwb_net_tx_marker(add(n->poll_rx,(1000U+1100U*n->id)*UWB_NET_UUS),n->antenna_delay);
+    marker=uwb_net_tx_marker(add(n->poll_rx,(n->profile->resp_first_uus+n->profile->resp_interval_uus*n->id)*UWB_NET_UUS),n->antenna_delay);
     tx(n,UWB_NET_RESP_LEN,marker,UWB_NET_ANCHOR_RESP_TX);
 }
 
@@ -311,9 +330,9 @@ static void anchor_finish(uwb_net_t *n,const uwb_net_event_t *e)
         uwb_net_get16(e->data+7)==n->active_tag && uwb_net_get16(e->data+5)==UWB_NET_BROADCAST;
     r->frame=n->frame;r->sequence=n->active_sequence;r->attempt=n->attempt;r->valid=0;r->distance_mm=0;
     if(valid_frame)n->stats.final_rx++;
-    if(valid_frame && (e->data[18]&(1U<<n->id)) && uwb_net_range(uwb_net_get40(e->data+19),
+    if(valid_frame && (e->data[18]&(1U<<n->id)) && range_bounded(uwb_net_get40(e->data+19),
         uwb_net_get40(e->data+29+5U*n->id),uwb_net_get40(e->data+24),
-        n->poll_rx,n->resp_tx,e->timestamp,&metres)) {
+        n->poll_rx,n->resp_tx,e->timestamp,&metres,n->profile->range_us)) {
         if(n->port.correct_range) metres=n->port.correct_range(n->port.context,metres);
         if(metres>0 && metres<=(double)UWB_NET_MAX_DISTANCE_MM/1000.0) {
             r->distance_mm=(int32_t)(metres*1000.0+0.5);r->valid=1;n->stats.valid_ranges++;
@@ -348,8 +367,8 @@ static void handle_event(uwb_net_t *n,const uwb_net_event_t *e)
         case UWB_NET_TAG_FINAL_TX:n->stats.final_tx++;idle(n);break;
         case UWB_NET_ANCHOR_RESP_TX:
             n->resp_tx=e->timestamp;n->stats.resp_tx++;n->phase=UWB_NET_ANCHOR_FINAL_RX;n->rx_retries=0;
-            start=add(n->poll_rx,UWB_NET_FINAL_START_UUS*UWB_NET_UUS);
-            n->window_end=add(start,UWB_NET_FINAL_TIMEOUT_UUS*UWB_NET_UUS);
+            start=add(n->poll_rx,n->profile->final_start_uus*UWB_NET_UUS);
+            n->window_end=add(start,n->profile->final_timeout_uus*UWB_NET_UUS);
             if(!receive_between(n,start,n->window_end)) anchor_finish(n,0);
             break;
         default:break;
@@ -388,7 +407,15 @@ static void handle_event(uwb_net_t *n,const uwb_net_event_t *e)
 
 void uwb_net_init(uwb_net_t *n,const uwb_net_port_t *port,uint8_t role,uint8_t id,uint16_t pan,uint16_t antenna_delay)
 {
+    uwb_net_init_profile(n,port,role,id,pan,antenna_delay,UWB_NET_PROFILE_6M8);
+}
+
+void uwb_net_init_profile(uwb_net_t *n,const uwb_net_port_t *port,uint8_t role,uint8_t id,
+                          uint16_t pan,uint16_t antenna_delay,uint8_t profile_id)
+{
     memset(n,0,sizeof(*n));n->port=*port;n->role=role;n->id=id;n->pan=pan;n->antenna_delay=antenna_delay;
+    n->profile=uwb_net_profile(profile_id);
+    if(!n->profile)return;
     n->enabled=(role==UWB_NET_TAG_ROLE && id<UWB_NET_TAGS) || (role==UWB_NET_ANCHOR_ROLE && id<UWB_NET_ANCHORS);
     if(!n->enabled) return;
     if(role==UWB_NET_ANCHOR_ROLE && id==0) begin_frame(n,1,add(now(n),uwb_net_us(10000)));
@@ -404,23 +431,23 @@ static void master_beacon(uwb_net_t *n,uint64_t current)
      * Prepare early; the hardware marker remains at 2/7/12 ms. */
     if(uwb_net_difference(current,target)<-(int64_t)uwb_net_us(UWB_NET_BEACON_PREPARE_US)) return;
     n->beacon_next++;
-    if(uwb_net_difference(target,current)<(int64_t)uwb_net_us(150)) {
+    if(uwb_net_difference(target,current)<(int64_t)uwb_net_us(n->profile->tx_lead_us)) {
         n->stats.tx_late++;n->stats.beacon_skip++;return;
     }
     marker=uwb_net_tx_marker(target,n->antenna_delay);
     header(n,UWB_NET_BEACON,UWB_NET_BROADCAST,0,0);
     uwb_net_put40(n->tx+18,n->epoch);uwb_net_put40(n->tx+23,marker);
     uwb_net_put32(n->tx+28,UWB_NET_SUPERFRAME_US);uwb_net_put32(n->tx+32,UWB_NET_SYNC_US);
-    uwb_net_put32(n->tx+36,UWB_NET_TAG_US);uwb_net_put32(n->tx+40,UWB_NET_RANGE_US);
-    n->tx[44]=UWB_NET_TAGS;n->tx[45]=UWB_NET_ATTEMPTS;
-    uwb_net_put16(n->tx+46,UWB_NET_POLL_US);
+    uwb_net_put32(n->tx+36,n->profile->tag_us);uwb_net_put32(n->tx+40,n->profile->range_us);
+    n->tx[44]=UWB_NET_TAGS;n->tx[45]=n->profile->attempts;
+    uwb_net_put16(n->tx+46,n->profile->poll_us);n->tx[48]=n->profile->id;
     n->hard_end=add(marker,uwb_net_us(1000));
     tx(n,UWB_NET_BEACON_LEN,marker,UWB_NET_BEACON_TX);
 }
 
 static void tag_schedule(uwb_net_t *n,uint64_t current)
 {
-    uint64_t start,marker,end=add(tag_start(n,n->id),uwb_net_us(UWB_NET_TAG_US));
+    uint64_t start,marker,end=add(tag_start(n,n->id),uwb_net_us(n->profile->tag_us));
     if(uwb_net_difference(current,end)>=0) {
         if(!n->batch_posted) {
             idle(n);if(n->pending)n->stats.batch_overrun++;
@@ -428,16 +455,16 @@ static void tag_schedule(uwb_net_t *n,uint64_t current)
         }
         return;
     }
-    if(n->attempt_next>UWB_NET_ATTEMPTS) return;
+    if(n->attempt_next>n->profile->attempts) return;
     start=range_start(n,n->id,n->attempt_next);
     /* Preparation may run before the subslot; only the fixed marker goes on air. */
     if(uwb_net_difference(current,start)<-(int64_t)uwb_net_us(UWB_NET_POLL_PREPARE_US)) return;
     n->attempt=n->attempt_next++;n->active_sequence=++n->sequence;
     n->attempt_sequence[n->attempt-1]=n->active_sequence;
     n->resp_mask=0;memset(n->resp_rx,0,sizeof(n->resp_rx));
-    marker=uwb_net_tx_marker(add(start,uwb_net_us(UWB_NET_POLL_US)),n->antenna_delay);
-    if(uwb_net_difference(marker,current)<(int64_t)uwb_net_us(150)) {n->stats.missed_attempt++;return;}
-    n->hard_end=add(start,uwb_net_us(UWB_NET_HARD_STOP_US));
+    marker=uwb_net_tx_marker(add(start,uwb_net_us(n->profile->poll_us)),n->antenna_delay);
+    if(uwb_net_difference(marker,current)<(int64_t)uwb_net_us(n->profile->tx_lead_us)) {n->stats.missed_attempt++;return;}
+    n->hard_end=add(start,uwb_net_us(n->profile->hard_stop_us));
     header(n,UWB_NET_POLL,UWB_NET_BROADCAST,n->attempt,n->active_sequence);
     n->tx[18]=n->sos;n->tx[19]=n->alarm;n->tx[20]=n->battery;memcpy(n->tx+21,n->user,10);
     tx(n,UWB_NET_POLL_LEN,marker,UWB_NET_TAG_POLL_TX);
@@ -475,7 +502,7 @@ void uwb_net_process(uwb_net_t *n)
     }
     if(n->phase!=UWB_NET_IDLE) return;
     if(!n->synced && n->have_epoch && n->role==UWB_NET_TAG_ROLE &&
-        age>=(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US+UWB_NET_SYNC_US+(uint32_t)(n->id+1U)*UWB_NET_TAG_US)) {
+        age>=(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US+UWB_NET_SYNC_US+(uint32_t)(n->id+1U)*n->profile->tag_us)) {
         n->epoch=add(n->epoch,uwb_net_us(UWB_NET_SUPERFRAME_US));n->frame++;
         if(n->pending)n->stats.batch_overrun++;
         memset(&n->completed,0,sizeof(n->completed));n->completed.frame=n->frame;n->completed.tag=n->id;
@@ -485,7 +512,7 @@ void uwb_net_process(uwb_net_t *n)
     listen=!n->synced || age<0 || age<(int64_t)uwb_net_us(UWB_NET_SYNC_US) ||
         age>=(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US-2000);
     if(n->role==UWB_NET_ANCHOR_ROLE && n->synced &&
-        age<(int64_t)uwb_net_us(UWB_NET_SYNC_US+UWB_NET_TAGS*UWB_NET_TAG_US)) listen=1;
+        age<(int64_t)uwb_net_us(UWB_NET_SYNC_US+UWB_NET_TAGS*n->profile->tag_us)) listen=1;
     if(listen && !n->listening) {
         if(n->port.receive(n->port.context,0,0)) n->listening=1;else n->stats.rx_late++;
     } else if(!listen && n->listening) stop(n);
@@ -505,6 +532,6 @@ int uwb_net_background_allowed(const uwb_net_t *n)
     age=uwb_net_difference(n->port.now(n->port.context),n->epoch);
     if(n->role==UWB_NET_TAG_ROLE)
         return n->batch_posted && age<(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US-20000);
-    return age>=(int64_t)uwb_net_us(UWB_NET_SYNC_US+UWB_NET_TAGS*UWB_NET_TAG_US) &&
+    return age>=(int64_t)uwb_net_us(UWB_NET_SYNC_US+UWB_NET_TAGS*n->profile->tag_us) &&
         age<(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US-20000);
 }

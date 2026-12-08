@@ -24,6 +24,7 @@ DbgResult_t Cmd_SetSolutionMode(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_SetShowMode(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_SetStatMode(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_UwbDiag(uint8_t Argc, char *Argv[]);
+DbgResult_t Cmd_UwbRate(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_UwbSpi(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_SetUserdata(uint8_t Argc, char *Argv[]);
 
@@ -673,6 +674,33 @@ DbgResult_t Cmd_SetStatMode(uint8_t Argc, char *Argv[])
 #endif
 	debug_printf("Set statistic mode OK!\r\n");
 	return DBGRET_OK;
+}
+
+/* $uwbrate [850|6800]: local live switch. $setconfig save persists it. */
+DbgResult_t Cmd_UwbRate(uint8_t Argc, char *Argv[])
+{
+#if UWB_NETWORK_ENABLED
+    const uwb_net_profile_t *p;
+    uint16_t kbps;
+    if(Argc>1)return DBGRET_ERR_ARG_ILLEGAL;
+    if(Argc==1) {
+        if(strcmp(Argv[1],"850")==0)kbps=850;
+        else if(strcmp(Argv[1],"6800")==0)kbps=6800;
+        else return DBGRET_ERR_ARG_ILLEGAL;
+        if(!uwb_network_set_rate(kbps))return DBGRET_ERR_OTHER;
+    }
+    p=uwb_network_profile();
+    debug_printf("UWBrate kbps=%u tags=%u anchors=%u rounds=%u samples=%u plen=%u pac=%u sfd_to=%u slot_us=%lu tag_us=%lu period_us=%lu pos_output=%u saved=manual\r\n",
+        (unsigned)p->rate_kbps,(unsigned)UWB_NET_TAGS,(unsigned)UWB_NET_ANCHORS,
+        (unsigned)p->attempts,(unsigned)p->samples,(unsigned)p->preamble_symbols,
+        (unsigned)p->pac_symbols,(unsigned)g_DevConfig.DwConfig.sfdTO,
+        (unsigned long)p->range_us,(unsigned long)p->tag_us,
+        (unsigned long)UWB_NET_SUPERFRAME_US,(unsigned)!UWB_NET_LINK_STATS_ONLY);
+    return DBGRET_OK;
+#else
+    (void)Argc;(void)Argv;
+    return DBGRET_ERR_OTHER;
+#endif
 }
 
 DbgResult_t Cmd_UwbDiag(uint8_t Argc, char *Argv[])

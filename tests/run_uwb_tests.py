@@ -34,6 +34,17 @@ environment["LIB"] = os.pathsep.join(str(p) for p in (
 build = ROOT / "tests/.build"
 build.mkdir(exist_ok=True)
 peer = ROOT.parent / "UWBJZ/APP/dw_app"
+# Compile the actual UART handler against the radio adapter mocks. Do not keep
+# a second copy of its parsing/formatting implementation in the test suite.
+def rate_handler(path):
+    source = path.read_text(encoding="utf-8")
+    start = source.index("DbgResult_t Cmd_UwbRate(uint8_t Argc, char *Argv[])\n{")
+    return source[start:source.index("\n}\n", start) + 3]
+
+handler = rate_handler(ROOT / "app/source/app_cmd.c")
+if peer.is_dir() and handler != rate_handler(ROOT.parent / "UWBJZ/APP/uwb/app_cmd.c"):
+    sys.exit("Tag and anchor UART rate handlers differ")
+(build / "uwb_rate_command.inc").write_text(handler, encoding="utf-8")
 for name in ("uwb_net.h", "uwb_net.c", "uwb_net_port.c", "uwb_net_phy.h"):
     if peer.is_dir():
         tag_digest = hashlib.sha256((ROOT / "app/dw_app" / name).read_bytes()).digest()

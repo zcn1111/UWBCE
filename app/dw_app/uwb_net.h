@@ -41,6 +41,21 @@
 #define UWB_NET_FINAL_START_UUS     5100U
 #define UWB_NET_FINAL_TIMEOUT_UUS   800U
 #define UWB_NET_FINAL_UUS           5400U
+/* The constants above remain the original 6.8M baseline and array capacities.
+ * Runtime scheduling must use net->profile instead. */
+#define UWB_NET_PROFILE_6M8         0U
+#define UWB_NET_PROFILE_850K        1U
+#define UWB_NET_MAX_RANGE_US        15000UL
+typedef struct {
+    uint8_t id, attempts, samples;
+    uint16_t rate_kbps, preamble_symbols, pac_symbols, sfd_symbols, sfd_timeout;
+    uint32_t range_us, tag_us;
+    uint16_t poll_us, hard_stop_us, tx_lead_us;
+    uint16_t resp_first_uus, resp_interval_uus, rx_advance_uus, resp_timeout_uus;
+    uint16_t final_uus, final_start_uus, final_timeout_uus;
+} uwb_net_profile_t;
+
+const uwb_net_profile_t *uwb_net_profile(uint8_t id);
 #define UWB_NET_OUTLIER_MM          300L
 #define UWB_NET_MAX_DISTANCE_MM     1000000L
 #define UWB_NET_MASK40              UINT64_C(0xffffffffff)
@@ -122,6 +137,7 @@ enum {
 
 typedef struct {
     uwb_net_port_t port;
+    const uwb_net_profile_t *profile;
     uint8_t role, id, enabled, synced, phase, listening;
     uint8_t beacon_next, attempt_next, active_tag, attempt, resp_slot, have_epoch;
     uint8_t resp_mask, rx_retries, mac_sequence, batch_posted, pending, attempt_tx_mask;
@@ -158,6 +174,8 @@ int uwb_net_solve(const double xy[4][2], const double range_m[4], uint8_t mask,
                    double height_difference, double *x, double *y, uint8_t *used_mask);
 void uwb_net_init(uwb_net_t *net, const uwb_net_port_t *port, uint8_t role,
                    uint8_t id, uint16_t pan, uint16_t antenna_delay);
+void uwb_net_init_profile(uwb_net_t *net, const uwb_net_port_t *port, uint8_t role,
+                   uint8_t id, uint16_t pan, uint16_t antenna_delay, uint8_t profile_id);
 void uwb_net_process(uwb_net_t *net);
 int uwb_net_take_batch(uwb_net_t *net, uwb_net_batch_t *batch);
 int uwb_net_background_allowed(const uwb_net_t *net);
@@ -172,5 +190,8 @@ void uwb_network_diag(void);
 void uwb_network_set_diagnostics(uint8_t enabled);
 int uwb_network_write(const char *text, uint16_t length);
 int uwb_network_command_allowed(void);
+/* Local UART switch; every TAG and ANCHOR must select the same profile. */
+int uwb_network_set_rate(uint16_t rate_kbps);
+const uwb_net_profile_t *uwb_network_profile(void);
 
 #endif

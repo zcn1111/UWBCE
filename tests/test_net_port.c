@@ -8,8 +8,13 @@ mock_gpio_t mock_gpio;
 mock_exti_t mock_exti;
 mock_syscfg_t mock_syscfg;
 UART_HandleTypeDef UART1_Handler,hUSART3;
-struct mock_config g_DevConfig={0xdeca,16500,0,0};
-uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf;
+struct mock_config g_DevConfig={0xdeca,16500,0,0,{0}};
+uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time;
+uint32_t inst_resp_rx_timeout,inst_final_rx_timeout,inst_data_interval;
+uint64_t inst_poll2final_time;
+static dwt_config_t applied_phy;
+static unsigned configure_calls;
+void dwt_configure(dwt_config_t *config) {applied_phy=*config;configure_calls++;}
 int range_status,distance_offset_cm;
 static uint32_t primask,off_calls,reset_calls,timeout_calls,preamble_calls,fwto_calls;
 static uint16_t hardware_timeout;
@@ -112,6 +117,62 @@ uint32_t dwt_read32bitreg(int reg)
 {if(reg==RX_FINFO_ID) {quality_reads++;return (uint32_t)mock_pacc<<RX_FINFO_RXPACC_SHIFT;}return 0;}
 double dwt_getrangebias(uint8_t chan,float range,uint8_t prf)
 {(void)chan;(void)range;(void)prf;return 0;}
+
+typedef enum {DBGRET_OK=0,DBGRET_ERR_ARG_ILLEGAL=103,DBGRET_ERR_OTHER=202} DbgResult_t;
+static char command_log[512];
+#define UWB_NETWORK_ENABLED 1
+#define debug_printf(...) snprintf(command_log,sizeof(command_log),__VA_ARGS__)
+#include ".build/uwb_rate_command.inc"
+#undef debug_printf
+
+static void profile_switch_tests(void)
+{
+    unsigned before;
+    char *args[]={"uwbrate","110","extra"};
+    console_count=console_active=console_read=console_write=0;
+    console_uart()->gState=HAL_UART_STATE_READY;
+    g_DevConfig.DwConfig.dataRate=DWT_BR_6M8;
+    uwb_network_start();
+    network.synced=0;network.phase=UWB_NET_IDLE;
+    before=configure_calls;
+    assert(!uwb_network_set_rate(110) && configure_calls==before);
+    assert(Cmd_UwbRate(2,args)==DBGRET_ERR_ARG_ILLEGAL);
+    assert(Cmd_UwbRate(1,args)==DBGRET_ERR_ARG_ILLEGAL);
+    args[1]="850junk";assert(Cmd_UwbRate(1,args)==DBGRET_ERR_ARG_ILLEGAL);
+    args[1]="850";
+    assert(Cmd_UwbRate(0,args)==DBGRET_OK && strstr(command_log,"kbps=6800") && strstr(command_log,"rounds=4 samples=3"));
+    assert(configure_calls==before);
+    network.phase=UWB_NET_TAG_RESP_RX;
+    assert(!uwb_network_set_rate(850) && configure_calls==before);
+    assert(Cmd_UwbRate(1,args)==DBGRET_ERR_OTHER && configure_calls==before);
+    network.phase=UWB_NET_IDLE;
+    console_count=1;
+    assert(!uwb_network_set_rate(850) && configure_calls==before);
+    console_count=0;
+    network.batch.valid_mask[0]=15;network.completed.valid_mask[0]=15;
+    network.cache[0].valid=1;network.pending=1;network.stats.poll_tx=123;
+    event_write=1;event_read=0;
+    assert(Cmd_UwbRate(1,args)==DBGRET_OK && strstr(command_log,"kbps=850") &&
+        strstr(command_log,"rounds=3 samples=2") && strstr(command_log,"slot_us=15000 tag_us=45000"));
+    assert(configure_calls==before+1 && applied_phy.dataRate==DWT_BR_850K);
+    assert(applied_phy.txPreambLength==DWT_PLEN_1024 && applied_phy.rxPAC==DWT_PAC32 && applied_phy.sfdTO==1009);
+    assert(network.profile==uwb_net_profile(UWB_NET_PROFILE_850K) && network.profile->attempts==3);
+    assert(!network.batch.valid_mask[0] && !network.completed.valid_mask[0] &&
+        !network.cache[0].valid && !network.pending && !network.stats.poll_tx && event_read==event_write);
+    assert(network.synced==(UWB_NETWORK_BOARD_ROLE==UWB_NET_ANCHOR_ROLE && dev_id==0));
+    /* Saved DwConfig is the startup selector; no structure size migration. */
+    uwb_network_start();assert(applied_phy.dataRate==DWT_BR_850K && network.profile->samples==2);
+    network.synced=0;network.phase=UWB_NET_IDLE;
+    before=configure_calls;
+    assert(uwb_network_set_rate(850) && configure_calls==before);
+    args[1]="6800";assert(Cmd_UwbRate(1,args)==DBGRET_OK && strstr(command_log,"kbps=6800"));
+    assert(applied_phy.dataRate==DWT_BR_6M8 && applied_phy.txPreambLength==DWT_PLEN_64 &&
+        applied_phy.rxPAC==DWT_PAC8 && applied_phy.sfdTO==65 && network.profile->attempts==4 &&
+        network.profile->range_us==10000 && network.profile->tag_us==40000);
+    g_DevConfig.DwConfig.dataRate=99;
+    uwb_network_start();assert(network.profile->id==UWB_NET_PROFILE_6M8 && g_DevConfig.DwConfig.dataRate==DWT_BR_6M8);
+    puts("Live profile switch: busy/invalid rejection, canonical PHY, cleared events/cache, saved-rate startup and 6.8M restore PASS");
+}
 
 static void counters_clear(void)
 {off_calls=reset_calls=timeout_calls=preamble_calls=0;event_read=event_write=0;}
@@ -588,6 +649,7 @@ int main(void)
     full_sfd_reset_tests();
     sfd_irq_tests();
 #endif
+    profile_switch_tests();
     printf("radio adapter role=%u: transitions, recovery, stale events and error diagnostics PASS\n",UWB_NETWORK_BOARD_ROLE);
     return 0;
 }
