@@ -27,6 +27,7 @@ typedef uint8_t uint8;
 #define DWT_START_RX_DELAYED 1
 #define DWT_IDLE_ON_DLY_ERR 2
 #define DWT_NO_SYNC_PTRS 4
+#define DECA_SPI_LOCAL_O2 0U
 #define DWT_FF_DATA_EN 8
 #define HAL_UART_STATE_READY 0
 #define HAL_OK 0
@@ -60,6 +61,8 @@ void __DMB(void);
 uint32_t NVIC_GetEnableIRQ(int irq);
 int HAL_GPIO_ReadPin(mock_gpio_t *,uint32_t pin);
 uint32_t HAL_GetTick(void);
+void DW1000_IrqCycleTimingEnable(uint8_t);
+uint8_t DW1000_IrqCycleSample(uint32_t *,uint32_t *);
 int HAL_UART_Transmit_IT(UART_HandleTypeDef *,uint8_t *,uint16_t);
 int deca_spi_set_fast(uint8_t enabled);
 uint8_t deca_spi_is_fast(void);

@@ -6,11 +6,22 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Temporary console profile: set to 0 to restore the full legacy diagnostics. */
+#ifndef UWB_NET_LINK_STATS_ONLY
+#define UWB_NET_LINK_STATS_ONLY     1U
+#endif
+#define UWB_NET_LINK_INTERVAL_MS    5000U
+#define UWB_NET_RSSI_SAMPLE_MS      1000U
+
 #define UWB_NET_VERSION             2U
-#define UWB_NET_PREAMBLE_SYMBOLS    128U
+#define UWB_NET_PREAMBLE_SYMBOLS    64U
 #define UWB_NET_PAC_SYMBOLS         8U
 #define UWB_NET_SFD_SYMBOLS         8U
 #define UWB_NET_SFD_TIMEOUT_SYMBOLS (UWB_NET_PREAMBLE_SYMBOLS + 1U + UWB_NET_SFD_SYMBOLS - UWB_NET_PAC_SYMBOLS)
+/* Restore the TAG receive baseline: SFD65 and RX200/600.
+ * ANCHOR reception retains the formula-based SFD timeout. */
+#define UWB_NET_TAG_SFD_TIMEOUT_SYMBOLS 65U
+#define UWB_NET_TAG_SFD_FAST_RECOVERY 1U
 #define UWB_NET_TAGS                20U
 #define UWB_NET_ANCHORS             4U
 #define UWB_NET_ATTEMPTS            4U
@@ -23,8 +34,10 @@
 #define UWB_NET_RANGE_US            10000UL
 #define UWB_NET_POLL_US             200UL
 #define UWB_NET_HARD_STOP_US        9300UL
-#define UWB_NET_RX_ADVANCE_UUS      300U
-#define UWB_NET_RESP_TIMEOUT_UUS    700U
+/* Restore baseline RX200/600. Its closing time stays fixed
+ * at expected Resp marker + 400 UUS. ANCHOR Final keeps its existing window. */
+#define UWB_NET_RX_ADVANCE_UUS      200U
+#define UWB_NET_RESP_TIMEOUT_UUS    600U
 #define UWB_NET_FINAL_START_UUS     5100U
 #define UWB_NET_FINAL_TIMEOUT_UUS   800U
 #define UWB_NET_FINAL_UUS           5400U
@@ -43,6 +56,8 @@
 #define UWB_NET_ANCHOR_ADDR         0x8000U
 #define UWB_NET_TAG_ROLE            0U
 #define UWB_NET_ANCHOR_ROLE         1U
+#define UWB_NET_SFD_TIMEOUT_FOR_ROLE(role) \
+    ((role)==UWB_NET_TAG_ROLE ? UWB_NET_TAG_SFD_TIMEOUT_SYMBOLS : UWB_NET_SFD_TIMEOUT_SYMBOLS)
 
 /* New function codes intentionally prevent old firmware answering new Polls. */
 #define UWB_NET_POLL                0x51U
@@ -51,21 +66,24 @@
 #define UWB_NET_BEACON              0x54U
 
 typedef struct {
-    uint8_t kind;                 /* RX_GOOD, RX_TIMEOUT, RX_ERROR, TX_DONE */
+    uint8_t kind;                 /* RX_GOOD, RX_TIMEOUT, RX_ERROR, TX_DONE, RX_RECOVERED */
     uint16_t length;              /* Includes the two hardware FCS bytes. */
     uint64_t timestamp;
     uint32_t status;
     uint8_t data[UWB_NET_MAX_FRAME];
 } uwb_net_event_t;
 
-enum { UWB_NET_RX_GOOD=1, UWB_NET_RX_TIMEOUT, UWB_NET_RX_ERROR, UWB_NET_TX_DONE };
+enum { UWB_NET_RX_GOOD=1, UWB_NET_RX_TIMEOUT, UWB_NET_RX_ERROR, UWB_NET_TX_DONE,
+       UWB_NET_RX_RECOVERED }; /* RX error already rearmed by the adapter, same window. */
 
 typedef struct {
     void *context;
     uint64_t (*now)(void *context);
     int (*transmit)(void *context, const uint8_t *data, uint16_t length,
                     uint64_t actual_marker);
-    int (*receive)(void *context, uint64_t start, uint16_t timeout_uus);
+    /* Absolute local timestamps. start=0 requests immediate RX; end=0 listens
+     * continuously. The adapter must account for its own register setup time. */
+    int (*receive)(void *context, uint64_t start, uint64_t end);
     void (*stop)(void *context);
     int (*event)(void *context, uwb_net_event_t *event);
     double (*correct_range)(void *context, double metres);
@@ -93,6 +111,7 @@ typedef struct {
     uint32_t tx_late, rx_late, rejected, stale_result, deadline;
     uint32_t missed_attempt, batches, batch_overrun, sync_loss;
     uint32_t beacon_skip, tx_start_fail;
+    uint32_t resp_rx_by_anchor[UWB_NET_ANCHORS];
 } uwb_net_stats_t;
 
 enum {

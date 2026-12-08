@@ -194,17 +194,15 @@ static int receive_between(uwb_net_t *n,uint64_t start,uint64_t end)
 {
     uint64_t current=now(n);
     int64_t left=uwb_net_difference(end,current);
-    uint16_t timeout;
     if(left<=(int64_t)uwb_net_us(100)) return 0;
     if(uwb_net_difference(start,current)<(int64_t)uwb_net_us(150)) start=0;
     left=uwb_net_difference(end,start?start:current);
     if(left<=0) return 0;
-    timeout=(uint16_t)((uint64_t)left/UWB_NET_UUS);
-    if(n->port.receive(n->port.context,start,timeout)) return 1;
+    if(n->port.receive(n->port.context,start,end)) return 1;
     n->stats.rx_late++;
     current=now(n);left=uwb_net_difference(end,current);
     if(left<(int64_t)uwb_net_us(150)) return 0;
-    return n->port.receive(n->port.context,0,(uint16_t)((uint64_t)left/UWB_NET_UUS));
+    return n->port.receive(n->port.context,0,end);
 }
 
 static void tag_final(uwb_net_t *n)
@@ -358,9 +356,14 @@ static void handle_event(uwb_net_t *n,const uwb_net_event_t *e)
         }
         return;
     }
-    if(e->kind==UWB_NET_RX_ERROR || e->kind==UWB_NET_RX_TIMEOUT) {
+    if(e->kind==UWB_NET_RX_ERROR || e->kind==UWB_NET_RX_TIMEOUT || e->kind==UWB_NET_RX_RECOVERED) {
         n->listening=0;
-        if(e->kind==UWB_NET_RX_ERROR) n->stats.rx_error++;else n->stats.rx_timeout++;
+        if(e->kind==UWB_NET_RX_TIMEOUT)n->stats.rx_timeout++;else n->stats.rx_error++;
+        if(e->kind==UWB_NET_RX_RECOVERED && n->phase==UWB_NET_TAG_RESP_RX) {
+            /* Keep the receiver and queued good frame intact. The adapter has
+             * already consumed one of this window's two recovery attempts. */
+            n->rx_retries++;return;
+        }
         rx_failure(n);return;
     }
     if(e->kind!=UWB_NET_RX_GOOD) return;
@@ -373,7 +376,8 @@ static void handle_event(uwb_net_t *n,const uwb_net_event_t *e)
             uwb_net_get16(e->data+5)==n->id &&
             uwb_net_get16(e->data+7)==(UWB_NET_ANCHOR_ADDR|n->resp_slot)) {
             n->resp_rx[n->resp_slot]=e->timestamp;n->resp_mask|=(uint8_t)(1U<<n->resp_slot);
-            store_result(n,e->data,n->resp_slot);n->stats.resp_rx++;tag_next_resp(n);
+            store_result(n,e->data,n->resp_slot);n->stats.resp_rx++;
+            n->stats.resp_rx_by_anchor[n->resp_slot]++;tag_next_resp(n);
         } else {n->stats.rejected++;rx_failure(n);}
     } else if(n->phase==UWB_NET_ANCHOR_FINAL_RX) {
         if(valid_header(n,e,UWB_NET_FINAL,UWB_NET_FINAL_LEN) && matches_transaction(n,e) &&

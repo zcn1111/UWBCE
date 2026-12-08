@@ -47,13 +47,15 @@ if peer.is_dir():
     if expected_spi != actual_spi:
         sys.exit("Tag and anchor SPI implementations differ beyond board mapping")
 exe = build / "test_uwb_net.exe"
-phy_exe = build / "test_uwb_phy.exe"
-subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
-                "/I" + str(ROOT / "tests/phy_stubs"),
-                "/I" + str(ROOT / "app/dw_app"), "/I" + str(ROOT / "app/decadriver"),
-                str(ROOT / "tests/test_uwb_phy.c"), "/Fo" + build.as_posix() + "/",
-                "/Fe" + str(phy_exe)], env=environment, cwd=build, check=True)
-subprocess.run([str(phy_exe)], env=environment, cwd=build, check=True)
+for role in (0, 1):
+    phy_exe = build / f"test_uwb_phy_{role}.exe"
+    subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
+                    f"/DUWB_NETWORK_BOARD_ROLE={role}",
+                    "/I" + str(ROOT / "tests/phy_stubs"),
+                    "/I" + str(ROOT / "app/dw_app"), "/I" + str(ROOT / "app/decadriver"),
+                    str(ROOT / "tests/test_uwb_phy.c"), "/Fo" + build.as_posix() + "/",
+                    "/Fe" + str(phy_exe)], env=environment, cwd=build, check=True)
+    subprocess.run([str(phy_exe)], env=environment, cwd=build, check=True)
 subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
                 "/I" + str(ROOT / "app/dw_app"), str(ROOT / "app/dw_app/uwb_net.c"),
                 str(ROOT / "tests/test_uwb_net.c"), "/Fo" + build.as_posix() + "/",
@@ -68,12 +70,20 @@ for board in (("tag", "anchor") if peer.is_dir() else ("tag",)):
                     str(ROOT / "tests/test_spi_mutex.c"), "/Fo" + build.as_posix() + "/",
                     "/Fe" + str(spi_exe)], env=environment, cwd=build, check=True)
     subprocess.run([str(spi_exe)], env=environment, cwd=build, check=True)
-for role in (0, 1):
-    port_exe = build / f"test_net_port_{role}.exe"
-    subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
-                    f"/DUWB_NETWORK_BOARD_ROLE={role}",
-                    "/I" + str(ROOT / "app/dw_app"), "/I" + str(ROOT / "app/decadriver"),
-                    str(ROOT / "tests/test_net_port.c"), str(ROOT / "app/dw_app/uwb_net.c"),
-                    "/Fo" + build.as_posix() + "/", "/Fe" + str(port_exe)],
-                   env=environment, cwd=build, check=True)
-    subprocess.run([str(port_exe)], env=environment, cwd=build, check=True)
+irq_exe = build / "test_irq_timing.exe"
+subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
+                "/I" + str(ROOT / "bsp/include"), "/I" + str(ROOT / "app/include"),
+                "/I" + str(ROOT / "app/decadriver"), str(ROOT / "tests/test_irq_timing.c"),
+                "/Fo" + build.as_posix() + "/", "/Fe" + str(irq_exe)],
+               env=environment, cwd=build, check=True)
+subprocess.run([str(irq_exe)], env=environment, cwd=build, check=True)
+for link_only in (0, 1):
+    for role in (0, 1):
+        port_exe = build / f"test_net_port_{role}_{link_only}.exe"
+        subprocess.run([str(compiler), "/nologo", "/utf-8", "/std:c11", "/W4", "/WX", "/O2",
+                        f"/DUWB_NETWORK_BOARD_ROLE={role}", f"/DUWB_NET_LINK_STATS_ONLY={link_only}",
+                        "/I" + str(ROOT / "app/dw_app"), "/I" + str(ROOT / "app/decadriver"),
+                        str(ROOT / "tests/test_net_port.c"), str(ROOT / "app/dw_app/uwb_net.c"),
+                        "/Fo" + build.as_posix() + "/", "/Fe" + str(port_exe)],
+                       env=environment, cwd=build, check=True)
+        subprocess.run([str(port_exe)], env=environment, cwd=build, check=True)

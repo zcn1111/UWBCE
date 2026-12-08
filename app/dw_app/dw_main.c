@@ -1153,7 +1153,7 @@ static void dw_network_batch(void)
             enu_to_gps(x,y,anchor_cood[0].lat,anchor_cood[0].lon,&tag_pos.lat,&tag_pos.lon);
     }
     g_OutputFlag.TagAbnormal=(uint8_t)!valid;
-    if(!ShowRanging) return;
+    if(UWB_NET_LINK_STATS_ONLY || !ShowRanging) return;
     if(valid)
         length=snprintf(line,sizeof(line),
             "UWBpos tag=%u frame=%lu t_us=%lu valid=1 mask=%02X samples=%u/%u/%u/%u PosX=%.3f PosY=%.3f d0=%.3f d1=%.3f d2=%.3f d3=%.3f\r\n",
@@ -1237,7 +1237,7 @@ void dw_main(void)
 		transret = uwb_gps_calibrate(&xgps, xpoint, gcnt);		//初始化经纬度坐标
 		if (!transret)
 		{
-			ShowAnchorCoordinates();
+			if(!UWB_NET_LINK_STATS_ONLY)ShowAnchorCoordinates();
 		}
 	}
 	

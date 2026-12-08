@@ -17,6 +17,13 @@
 #include "bsp_gpio.h"
 #include <string.h>
 
+/* Reduce CPU overhead in byte polling without changing the peripheral clock,
+ * volatile register accesses, CS ownership or bounded error handling. */
+#if DECA_SPI_LOCAL_O2
+#pragma push
+#pragma O2
+#endif
+
 /****************************************************************************//**
  *
  * 								DW1000 SPI section
@@ -206,6 +213,10 @@ int readfromspi(uint16_t headerLength,
 	}
 	return status == HAL_OK ? 0 : -1;
 }
+
+#if DECA_SPI_LOCAL_O2
+#pragma pop
+#endif
 
 /****************************************************************************//**
  *

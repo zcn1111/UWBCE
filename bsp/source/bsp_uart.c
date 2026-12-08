@@ -1,3 +1,4 @@
+#include "uwb_net.h"
 #include "stm32l4xx.h"
 #include "bsp.h"
 #include "4G_Comm.h"
@@ -52,7 +53,11 @@ uint8_t g_LPUart1DirFlag;						//485方向标记 1-接收 2-发送
 //串口1重定向
 int fputc(int ch, FILE *f)
 {
+#if UWB_NET_LINK_STATS_ONLY
+    (void)f;
+#else
 	HAL_UART_Transmit(&UART1_Handler, (uint8_t *)&ch, 1, 100);
+#endif
 //	HAL_UART_Transmit(&hUART5, (uint8_t *)&ch, 1, 100);
 	return ch;
 }

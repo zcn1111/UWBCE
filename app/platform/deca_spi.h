@@ -20,6 +20,14 @@ extern "C" {
 
 #include "deca_types.h"
 
+/* Only this module requests local ARMCC5 optimization; other compilers inherit
+ * their normal project options. Exposed for the diagnostic build marker. */
+#if defined(__CC_ARM) && !defined(__clang__)
+#define DECA_SPI_LOCAL_O2 1U
+#else
+#define DECA_SPI_LOCAL_O2 0U
+#endif
+
 #define DECA_MAX_SPI_HEADER_LENGTH      (3)                     // max number of bytes in header (for formating & sizing)
 #define EVB1000_LCD_SUPPORT				(1)
 /*! ------------------------------------------------------------------------------------------------------------------

@@ -28,6 +28,7 @@ typedef struct {
 static device_t devices[DEVICES];
 static uint64_t physical;
 static unsigned scenario,error_injected;
+static uint64_t sfd_stall_until;
 static const double anchors[4][2]={{0,0},{10,0},{10,10},{0,10}};
 
 static uint64_t local_time(device_t *d,uint64_t t)
@@ -72,13 +73,13 @@ static int send(void *p,const uint8_t *wire,uint16_t len,uint64_t marker)
     }
     return 1;
 }
-static int receive(void *p,uint64_t start,uint16_t timeout)
+static int receive(void *p,uint64_t start,uint64_t end)
 {
     device_t *d=p;int64_t lead=start?uwb_net_difference(start,clock_now(p)):0;
     if(lead<0)return 0;
     d->receiving=1;d->generation++;
     d->rx_start=physical+physical_duration(d,lead);
-    d->rx_end=timeout?d->rx_start+physical_duration(d,(int64_t)timeout*UWB_NET_UUS):0;
+    d->rx_end=end?physical+physical_duration(d,uwb_net_difference(end,clock_now(p))):0;
     return 1;
 }
 static void position(unsigned tag,double *x,double *y)
@@ -98,6 +99,8 @@ static int dropped(device_t *source,device_t *dest)
     uint8_t fn=source->wire[9];uint32_t frame=uwb_net_get32(source->wire+11);
     if(scenario==12 && source->net.role==UWB_NET_ANCHOR_ROLE && source->net.id==3)return 1;
     if(scenario==13 && source->net.role==UWB_NET_ANCHOR_ROLE && source->net.id==2)return 1;
+    if(scenario==15 && source->net.role==UWB_NET_ANCHOR_ROLE &&
+        (source->net.id==1 || source->net.id==2))return 1;
     if(fn==UWB_NET_BEACON) {
         if(scenario==1 && frame==1 && source->net.beacon_next<3)return 1;
         if(scenario==2 && frame==1)return 1;
@@ -157,26 +160,34 @@ static void hardware(void)
 static void inject_error(void)
 {
     device_t *d=&devices[4];uwb_net_event_t e;uint64_t expected;
-    if(scenario!=5 || error_injected || d->net.phase!=UWB_NET_TAG_RESP_RX || d->net.resp_slot!=0)return;
+    if((scenario!=5 && scenario!=16) || error_injected || d->net.phase!=UWB_NET_TAG_RESP_RX || d->net.resp_slot!=0)return;
     expected=(d->net.poll_tx+1000U*UWB_NET_UUS)&UWB_NET_MASK40;
     if(uwb_net_difference(expected,clock_now(d))>(int64_t)(150U*UWB_NET_UUS))return;
     memset(&e,0,sizeof(e));e.kind=UWB_NET_RX_ERROR;e.timestamp=clock_now(d);
-    d->receiving=0;push(d,&e);error_injected=1;
+    if(scenario==16) {
+        e.kind=UWB_NET_RX_RECOVERED; /* Adapter has already rearmed the same window. */
+        sfd_stall_until=physical+uwb_net_us(350);
+    } else d->receiving=0;
+    push(d,&e);error_injected=1;
 }
 static void check_batch(device_t *d,const uwb_net_batch_t *b)
 {
     double distances[4],x,y,expected_x,expected_y;
-    uint8_t used[4],mask,position_mask,expected_mask=(uint8_t)(scenario==12?7:(scenario==13?11:15));uint32_t t;
+    uint8_t used[4],mask,position_mask,expected_mask=(uint8_t)(scenario==12?7:(scenario==13?11:(scenario==15?9:15)));uint32_t t;
     d->batches++;mask=uwb_net_fuse_batch(b,distances,used,&t);
     if(scenario==3 && b->frame==2) {assert(mask==0);return;}
     assert(mask==expected_mask);
-    assert(uwb_net_solve(anchors,distances,mask,1.8,&x,&y,&position_mask));
-    assert(position_mask==expected_mask);position(d->net.id,&expected_x,&expected_y);
-    assert(fabs(x-expected_x)<0.03 && fabs(y-expected_y)<0.03);
+    if(scenario==15)assert(!uwb_net_solve(anchors,distances,mask,1.8,&x,&y,&position_mask));
+    else {
+        assert(uwb_net_solve(anchors,distances,mask,1.8,&x,&y,&position_mask));
+        assert(position_mask==expected_mask);position(d->net.id,&expected_x,&expected_y);
+        assert(fabs(x-expected_x)<0.03 && fabs(y-expected_y)<0.03);
+    }
     for(unsigned i=0;i<4;i++) {
         unsigned expected=3;
         if(scenario==12 && i==3)expected=0;
         if(scenario==13 && i==2)expected=0;
+        if(scenario==15 && (i==1 || i==2))expected=0;
         if((scenario==4 || scenario==6) && b->tag==0 && b->frame==1 && i==0)expected=2;
         if(scenario==8 && b->tag==0 && b->frame==1)expected=2;
         assert(used[i]==expected);
@@ -190,7 +201,7 @@ static void network_test(unsigned fault,int wrap)
     uint64_t begin=wrap?UWB_NET_MASK40-uwb_net_us(400000):uwb_net_us(100000);
     uwb_net_port_t port;uwb_net_batch_t batch;
     unsigned i,step,total=0;
-    scenario=fault;error_injected=0;memset(devices,0,sizeof(devices));physical=begin;
+    scenario=fault;error_injected=0;sfd_stall_until=0;memset(devices,0,sizeof(devices));physical=begin;
     for(i=0;i<DEVICES;i++) {
         device_t *d=&devices[i];d->offset=(uint64_t)i*123456789U;
         if(scenario==7)d->ppm=(int)(i*80U/(DEVICES-1U))-40;
@@ -205,6 +216,7 @@ static void network_test(unsigned fault,int wrap)
         for(i=0;i<DEVICES;i++) {
             /* A stalled main loop misses one opportunity, never sends it late. */
             if(scenario==8 && i==4 && step>=1350 && step<1530)continue;
+            if(scenario==16 && i==4 && physical<sfd_stall_until)continue;
             uwb_net_process(&devices[i].net);
             if(i>=4 && uwb_net_take_batch(&devices[i].net,&batch))check_batch(&devices[i],&batch);
         }
@@ -215,10 +227,20 @@ static void network_test(unsigned fault,int wrap)
         assert(devices[i].net.stats.poll_tx==((scenario==2 || scenario==3 || scenario==14)?4U:
             ((scenario==8 && i==4)?7U:8U)));
         assert(!devices[i].net.stats.deadline && !devices[i].net.stats.tx_late);
-        if(scenario==12 || scenario==13)assert(devices[i].net.stats.final_tx==8);
+        if(scenario==12 || scenario==13 || scenario==15)assert(devices[i].net.stats.final_tx==8);
+        {
+            const uwb_net_stats_t *stats=&devices[i].net.stats;
+            uint32_t responses=0;
+            for(unsigned a=0;a<UWB_NET_ANCHORS;a++) {
+                responses+=stats->resp_rx_by_anchor[a];
+                assert(stats->resp_rx_by_anchor[a]<=stats->poll_tx);
+                if(scenario==15 && (a==1 || a==2))assert(!stats->resp_rx_by_anchor[a]);
+            }
+            assert(responses==stats->resp_rx);
+        }
         total+=devices[i].batches;
     }
-    if(scenario==5)assert(error_injected && devices[4].net.stats.rx_error);
+    if(scenario==5 || scenario==16)assert(error_injected && devices[4].net.stats.rx_error);
     assert(devices[0].net.stats.beacon_tx==6);
     printf("network scenario=%u wrap=%d batches=%u PASS\n",scenario,wrap,total);
 }
@@ -252,7 +274,7 @@ static void unit_tests(void)
 int main(void)
 {
     unit_tests();
-    for(unsigned s=0;s<=14;s++)network_test(s,0);
+    for(unsigned s=0;s<=16;s++)network_test(s,0);
     network_test(0,1);
     return 0;
 }
