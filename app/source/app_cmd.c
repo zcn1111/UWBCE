@@ -3,6 +3,7 @@
 #include "app_cmd.h"
 #include "string.h"
 #include "instance.h"
+#include <stdlib.h>
 #include "app_glovar.h"
 #include "uwb_gps_transform.h"
 #include "deca_spi.h"
@@ -23,8 +24,8 @@ DbgResult_t Cmd_SetDevConfig(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_SetSolutionMode(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_SetShowMode(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_SetStatMode(uint8_t Argc, char *Argv[]);
-DbgResult_t Cmd_UwbDiag(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_UwbRate(uint8_t Argc, char *Argv[]);
+DbgResult_t Cmd_UwbOutput(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_UwbSpi(uint8_t Argc, char *Argv[]);
 DbgResult_t Cmd_SetUserdata(uint8_t Argc, char *Argv[]);
 
@@ -647,33 +648,21 @@ DbgResult_t Cmd_SetSolutionMode(uint8_t Argc, char *Argv[])
 /* 设置统计模式 */
 DbgResult_t Cmd_SetStatMode(uint8_t Argc, char *Argv[])
 {
-	long mode;
-	char *end;
-	
-	/* 不含参数时显示当前统计模式 */
-	if (Argc == 0)
-	{
-		debug_printf("Mode = %d\r\n", g_DevConfig.StatisticsMode);
-		return DBGRET_OK;
-	}
-	
-	if (Argc != 1)
-	{
-		return DBGRET_ERR_ARG_ILLEGAL;
-	}
-	
-	mode = strtol(Argv[1], &end, 10);
-	if ((end == Argv[1]) || (*end != '\0') || (mode < 0) || (mode > 1))
-	{
-		return DBGRET_ERR_ARG_ILLEGAL;
-	}
-
-	g_DevConfig.StatisticsMode = (uint8_t)mode;
+    uint8_t enabled;
+    if(Argc==0) {debug_printf("Mode = %d\r\n",g_DevConfig.StatisticsMode);return DBGRET_OK;}
+    if(Argc!=1 || (strcmp(Argv[1],"0")!=0 && strcmp(Argv[1],"1")!=0))return DBGRET_ERR_ARG_ILLEGAL;
+    enabled=(uint8_t)(Argv[1][0]=='1');
 #if UWB_NETWORK_ENABLED
-    uwb_network_set_diagnostics(g_DevConfig.StatisticsMode);
+    {
+        uint8_t mask=uwb_network_output_mask();
+        mask=enabled?(uint8_t)(mask|UWB_NET_OUTPUT_LINK):(uint8_t)(mask&~UWB_NET_OUTPUT_LINK);
+        if(!uwb_network_set_output(mask,uwb_network_output_interval()))return DBGRET_ERR_OTHER;
+    }
+#else
+    g_DevConfig.StatisticsMode=enabled;
 #endif
-	debug_printf("Set statistic mode OK!\r\n");
-	return DBGRET_OK;
+    debug_printf("Set statistic mode OK!\r\n");
+    return DBGRET_OK;
 }
 
 /* $uwbrate [850|6800]: local live switch. $setconfig save persists it. */
@@ -695,7 +684,7 @@ DbgResult_t Cmd_UwbRate(uint8_t Argc, char *Argv[])
         (unsigned)p->attempts,(unsigned)p->samples,(unsigned)p->preamble_symbols,
         (unsigned)p->pac_symbols,(unsigned)g_DevConfig.DwConfig.sfdTO,
         (unsigned long)p->range_us,(unsigned long)p->tag_us,
-        (unsigned long)UWB_NET_SUPERFRAME_US,(unsigned)!UWB_NET_LINK_STATS_ONLY);
+        (unsigned long)UWB_NET_SUPERFRAME_US,(unsigned)((uwb_network_output_mask()&UWB_NET_OUTPUT_POS)!=0));
     return DBGRET_OK;
 #else
     (void)Argc;(void)Argv;
@@ -703,119 +692,40 @@ DbgResult_t Cmd_UwbRate(uint8_t Argc, char *Argv[])
 #endif
 }
 
-DbgResult_t Cmd_UwbDiag(uint8_t Argc, char *Argv[])
+/* Runtime automatic output; changing this never reinitialises the radio. */
+DbgResult_t Cmd_UwbOutput(uint8_t Argc, char *Argv[])
 {
 #if UWB_NETWORK_ENABLED
-    if(Argc>1 || (Argc==1 && strcmp(Argv[1],"0")!=0 && strcmp(Argv[1],"1")!=0))
-        return DBGRET_ERR_ARG_ILLEGAL;
-    if(Argc==1) {
-        g_DevConfig.StatisticsMode=(uint8_t)(Argv[1][0]=='1');
-        uwb_network_set_diagnostics(g_DevConfig.StatisticsMode);
+    uint8_t mask=uwb_network_output_mask();
+    uint32_t interval=uwb_network_output_interval();
+    long value;
+    char *end;
+    if(Argc>2)return DBGRET_ERR_ARG_ILLEGAL;
+    if(Argc) {
+        if(!uwb_net_parse_output(Argv[1],&mask))return DBGRET_ERR_ARG_ILLEGAL;
+#if UWB_NETWORK_BOARD_ROLE != UWB_NET_TAG_ROLE
+        if(mask)return DBGRET_ERR_ARG_ILLEGAL;
+#endif
+        if(Argc==2) {
+            if(Argv[2][0]<'0' || Argv[2][0]>'9')return DBGRET_ERR_ARG_ILLEGAL;
+            value=strtol(Argv[2],&end,10);
+            if(*end || value<(long)UWB_NET_OUTPUT_MIN_MS || value>(long)UWB_NET_OUTPUT_MAX_MS)
+                return DBGRET_ERR_ARG_ILLEGAL;
+            interval=(uint32_t)value;
+        }
+        if(!uwb_network_set_output(mask,interval))return DBGRET_ERR_OTHER;
     }
-    uwb_network_diag();
+    debug_printf("UWBout mask=%u link=%u pos=%u raw=%u link_ms=%lu persist=ram\r\n",
+        (unsigned)mask,(unsigned)((mask&UWB_NET_OUTPUT_LINK)!=0),
+        (unsigned)((mask&UWB_NET_OUTPUT_POS)!=0),(unsigned)((mask&UWB_NET_OUTPUT_RAW)!=0),
+        (unsigned long)interval);
     return DBGRET_OK;
 #else
-
-	if (instance_mode != TAG && instance_mode != ANCHOR)
-	{
-		return DBGRET_ERR_OTHER;
-	}
-	if (Argc > 5 || (Argc >= 4 && instance_mode != TAG)
-		|| (Argc >= 1 && strcmp(Argv[1], "0") != 0 && strcmp(Argv[1], "1") != 0))
-	{
-		return DBGRET_ERR_ARG_ILLEGAL;
-	}
-
-	/* $uwbdiag 1 all <advance_uus> [sfd_retry]：四槽扫描，可选槽内 SFD 恢复。 */
-	uint8_t all_slots = Argc >= 2 && strcmp(Argv[2], "all") == 0;
-	if (all_slots && (instance_mode != TAG || (Argc != 3 && Argc != 4) || Argv[1][0] != '1'))
-	{
-		return DBGRET_ERR_ARG_ILLEGAL;
-	}
-	uint8_t params[2] = {MAX_AHCHOR_NUMBER, MAX_AHCHOR_NUMBER};
-	for (uint8_t i = 2; !all_slots && i <= Argc && i <= 3; i++)
-	{
-		char *end;
-		long value = strtol(Argv[i], &end, 10);
-		if (Argv[1][0] != '1' || end == Argv[i] || *end != '\0' || value < 0 || value >= MAX_AHCHOR_NUMBER)
-		{
-			return DBGRET_ERR_ARG_ILLEGAL;
-		}
-		params[i - 2] = (uint8_t)value;
-	}
-	uint8_t id = params[0];
-	uint8_t slot = Argc >= 3 ? params[1] : id;
-	uint16_t rx_advance = TAG_DIAG_RX_WINDOW_OFF;
-	char *advance_arg = all_slots ? Argv[3] : (Argc >= 4 ? Argv[4] : NULL);
-	if (advance_arg != NULL)
-	{
-		char *end;
-		long value = strtol(advance_arg, &end, 10);
-		if (end == advance_arg || *end != '\0' || value < 0 || value > TAG_DIAG_RX_ADVANCE_MAX_UUS)
-		{
-			return DBGRET_ERR_ARG_ILLEGAL;
-		}
-		rx_advance = (uint16_t)value;
-	}
-	uint8_t rx_retry = 0;
-	char *retry_arg = all_slots ? (Argc == 4 ? Argv[4] : NULL) : (Argc == 5 ? Argv[5] : NULL);
-	if (retry_arg != NULL)
-	{
-		if (strcmp(retry_arg, "0") != 0 && strcmp(retry_arg, "1") != 0)
-		{
-			return DBGRET_ERR_ARG_ILLEGAL;
-		}
-		rx_retry = retry_arg[0] == '1';
-	}
-	if (instance_mode == ANCHOR)
-	{
-		if (Argc == 3)
-		{
-			return DBGRET_ERR_ARG_ILLEGAL;
-		}
-		if (id < MAX_AHCHOR_NUMBER && id != anc_id)
-		{
-			return DBGRET_ERR_ARG_OUTRANGE;
-		}
-		if (Argc >= 1)
-		{
-			anc_diag_set_mode(Argv[1][0] == '1', slot < MAX_AHCHOR_NUMBER);
-		}
-		anc_diag_report();
-		return DBGRET_OK;
-	}
-
-	if (Argc >= 1)
-	{
-		tag_diag_set_enabled(Argv[1][0] == '1', id, slot);
-		if (rx_advance != TAG_DIAG_RX_WINDOW_OFF)
-		{
-			tag_diag_set_rx_window(rx_advance);
-			tag_diag_set_rx_retry(rx_retry);
-		}
-	}
-
-	debug_printf("UWB diag = %u\r\n", (unsigned)tag_diag_is_enabled());
-	slot = tag_diag_get_slot();
-	if (slot < MAX_AHCHOR_NUMBER)
-	{
-		debug_printf("UWB diag slot = %u\r\n", (unsigned)slot);
-	}
-	rx_advance = tag_diag_get_rx_advance();
-	if (rx_advance != TAG_DIAG_RX_WINDOW_OFF)
-	{
-		debug_printf("UWB diag RX advance = %u uus, preamble timeout OFF\r\n", (unsigned)rx_advance);
-		debug_printf("UWB diag SFD retry = %u\r\n", (unsigned)tag_diag_get_rx_retry());
-		uint32_t spi_cr1 = READ_REG(hspi2.Instance->CR1);
-		uint32_t spi_div = 2U << ((spi_cr1 & SPI_CR1_BR) >> 3U);
-		uint32_t pclk_hz = HAL_RCC_GetPCLK1Freq();
-		debug_printf("UWBdiagLink pclk_hz=%lu spi_div=%lu spi_hz=%lu\r\n",
-			(unsigned long)pclk_hz, (unsigned long)spi_div, (unsigned long)(pclk_hz / spi_div));
-	}
-	return DBGRET_OK;
-
+    (void)Argc;(void)Argv;
+    return DBGRET_ERR_OTHER;
 #endif
 }
+
 
 DbgResult_t Cmd_UwbSpi(uint8_t Argc, char *Argv[])
 {
@@ -833,19 +743,20 @@ DbgResult_t Cmd_UwbSpi(uint8_t Argc, char *Argv[])
 /* 设置测距和定位结果的输出开关 */
 DbgResult_t Cmd_SetShowMode(uint8_t Argc, char *Argv[])
 {
-	if (Argc == 0)
-	{
-		return DBGRET_ERR_ARG_ILLEGAL;
-	}
-
-	uint8_t enabled = (uint8_t)atol(Argv[1]) != 0;
-	if (instance_mode == TAG)
-		ShowRanging = enabled;
-	else
-		g_DevConfig.ShowSolution = enabled;
-
-	debug_printf("Show Solution %s!\r\n", enabled ? "ON" : "OFF");
-	return DBGRET_OK;
+    uint8_t enabled;
+    if(Argc!=1 || (strcmp(Argv[1],"0")!=0 && strcmp(Argv[1],"1")!=0))return DBGRET_ERR_ARG_ILLEGAL;
+    enabled=(uint8_t)(Argv[1][0]=='1');
+#if UWB_NETWORK_ENABLED
+    {
+        uint8_t mask=uwb_network_output_mask(),bits=UWB_NET_OUTPUT_POS|UWB_NET_OUTPUT_RAW;
+        mask=enabled?(uint8_t)(mask|bits):(uint8_t)(mask&~bits);
+        if(!uwb_network_set_output(mask,uwb_network_output_interval()))return DBGRET_ERR_OTHER;
+    }
+#else
+    if(instance_mode==TAG)ShowRanging=enabled;else g_DevConfig.ShowSolution=enabled;
+#endif
+    debug_printf("Show Solution %s!\r\n",enabled?"ON":"OFF");
+    return DBGRET_OK;
 }
 
 /* 设置用户数据 */

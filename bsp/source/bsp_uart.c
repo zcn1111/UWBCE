@@ -53,11 +53,9 @@ uint8_t g_LPUart1DirFlag;						//485方向标记 1-接收 2-发送
 //串口1重定向
 int fputc(int ch, FILE *f)
 {
-#if UWB_NET_LINK_STATS_ONLY
     (void)f;
-#else
+    if(!uwb_network_command_output_enabled())return ch;
 	HAL_UART_Transmit(&UART1_Handler, (uint8_t *)&ch, 1, 100);
-#endif
 //	HAL_UART_Transmit(&hUART5, (uint8_t *)&ch, 1, 100);
 	return ch;
 }

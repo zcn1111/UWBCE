@@ -40,7 +40,7 @@ typedef enum
 	X("setshow",	Cmd_SetShowMode)		\
 	X("setstat",	Cmd_SetStatMode)		\
 	X("uwbrate",	Cmd_UwbRate)		\
-	X("uwbdiag",	Cmd_UwbDiag)		\
+	X("uwbout",	Cmd_UwbOutput)		\
 	X("uwbspi",	Cmd_UwbSpi)		\
 	X("userdata",	Cmd_SetUserdata)
 

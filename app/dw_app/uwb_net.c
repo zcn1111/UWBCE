@@ -19,6 +19,42 @@ static const uwb_net_profile_t profiles[2] = {
 const uwb_net_profile_t *uwb_net_profile(uint8_t id)
 { return id<=UWB_NET_PROFILE_850K?&profiles[id]:0; }
 
+static int output_token(const char *text,size_t length,const char *name)
+{
+    size_t i;
+    if(strlen(name)!=length)return 0;
+    for(i=0;i<length;i++) {
+        char c=text[i];
+        if(c>='A' && c<='Z')c=(char)(c+('a'-'A'));
+        if(c!=name[i])return 0;
+    }
+    return 1;
+}
+
+int uwb_net_parse_output(const char *text,uint8_t *mask)
+{
+    const char *at,*end;
+    uint8_t result=0,bit;
+    size_t length;
+    if(!text || !mask || !*text)return 0;
+    length=strlen(text);
+    if(length==1 && text[0]>='0' && text[0]<='7') {*mask=(uint8_t)(text[0]-'0');return 1;}
+    if(output_token(text,length,"off")) {*mask=0;return 1;}
+    if(output_token(text,length,"all")) {*mask=UWB_NET_OUTPUT_ALL;return 1;}
+    at=text;
+    for(;;) {
+        end=strchr(at,',');length=end?(size_t)(end-at):strlen(at);
+        if(output_token(at,length,"link"))bit=UWB_NET_OUTPUT_LINK;
+        else if(output_token(at,length,"pos"))bit=UWB_NET_OUTPUT_POS;
+        else if(output_token(at,length,"raw"))bit=UWB_NET_OUTPUT_RAW;
+        else return 0;
+        result|=bit;
+        if(!end)break;
+        at=end+1;
+    }
+    *mask=result;return 1;
+}
+
 uint64_t uwb_net_us(uint32_t us)
 {
     return ((uint64_t)us * UINT64_C(319488) + 2U) / 5U;

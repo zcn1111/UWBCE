@@ -6,12 +6,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Temporary console profile: set to 0 to restore the full legacy diagnostics. */
-#ifndef UWB_NET_LINK_STATS_ONLY
-#define UWB_NET_LINK_STATS_ONLY     1U
-#endif
+/* Automatic output is selected at runtime. Blocking printf is command-only. */
+#define UWB_NET_OUTPUT_LINK         1U
+#define UWB_NET_OUTPUT_POS          2U
+#define UWB_NET_OUTPUT_RAW          4U
+#define UWB_NET_OUTPUT_ALL          7U
 #define UWB_NET_LINK_INTERVAL_MS    5000U
 #define UWB_NET_RSSI_SAMPLE_MS      1000U
+#define UWB_NET_RSSI_MAX_AGE_MS     5000U
+#define UWB_NET_OUTPUT_MIN_MS       1000U
+#define UWB_NET_OUTPUT_MAX_MS       60000U
+int uwb_net_parse_output(const char *text, uint8_t *mask);
 
 #define UWB_NET_VERSION             2U
 #define UWB_NET_PREAMBLE_SYMBOLS    64U
@@ -186,9 +191,15 @@ void uwb_network_process(void);
 int uwb_network_background_allowed(void);
 int uwb_network_take_batch(uwb_net_batch_t *batch);
 const uwb_net_stats_t *uwb_network_stats(void);
-void uwb_network_diag(void);
-void uwb_network_set_diagnostics(uint8_t enabled);
+uint8_t uwb_network_output_mask(void);
+uint32_t uwb_network_output_interval(void);
+int uwb_network_set_output(uint8_t mask, uint32_t link_interval_ms);
+void uwb_network_command_output(uint8_t enabled);
+int uwb_network_command_output_enabled(void);
 int uwb_network_write(const char *text, uint16_t length);
+int uwb_network_write_batch(const uwb_net_batch_t *batch, const double distances[4],
+    const uint8_t counts[4], uint32_t measured_us, int valid, uint8_t mask,
+    uint8_t mode, double x, double y);
 int uwb_network_command_allowed(void);
 /* Local UART switch; every TAG and ANCHOR must select the same profile. */
 int uwb_network_set_rate(uint16_t rate_kbps);

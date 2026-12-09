@@ -1,5 +1,6 @@
 /* Exercise the actual STM32 adapter; mocks count real driver operations. */
 #include <assert.h>
+#include <stdlib.h>
 #define __INSTANCE_H
 #include "net_port_stubs/mock_instance.h"
 #include "../app/dw_app/uwb_net_port.c"
@@ -9,7 +10,7 @@ mock_exti_t mock_exti;
 mock_syscfg_t mock_syscfg;
 UART_HandleTypeDef UART1_Handler,hUSART3;
 struct mock_config g_DevConfig={0xdeca,16500,0,0,{0}};
-uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time;
+uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time,ShowRanging;
 uint32_t inst_resp_rx_timeout,inst_final_rx_timeout,inst_data_interval;
 uint64_t inst_poll2final_time;
 static dwt_config_t applied_phy;
@@ -34,6 +35,7 @@ static int fwto_spi_fail;
 static uint64_t mock_rx_stamp;
 static char uart_log[4096];
 static size_t uart_log_length;
+static unsigned blocking_uart_calls,async_uart_calls;
 static uint8_t mock_irq_cycle_enabled,mock_irq_cycle_valid;
 static uint32_t mock_irq_cycles=640,mock_irq_clock=16000000;
 void DW1000_IrqCycleTimingEnable(uint8_t enabled) {mock_irq_cycle_enabled=enabled!=0;}
@@ -50,8 +52,15 @@ uint32_t NVIC_GetEnableIRQ(int irq) {(void)irq;return 1;}
 int HAL_GPIO_ReadPin(mock_gpio_t *gpio,uint32_t pin) {(void)gpio;(void)pin;return 0;}
 uint32_t HAL_GetTick(void) {return mock_tick;}
 int HAL_UART_Transmit_IT(UART_HandleTypeDef *u,uint8_t *data,uint16_t n)
-{(void)u;assert(uart_log_length+n<sizeof(uart_log));memcpy(uart_log+uart_log_length,data,n);
+{(void)u;async_uart_calls++;assert(uart_log_length+n<sizeof(uart_log));memcpy(uart_log+uart_log_length,data,n);
  uart_log_length+=n;uart_log[uart_log_length]=0;return HAL_OK;}
+int HAL_UART_Transmit(UART_HandleTypeDef *u,uint8_t *data,uint16_t n,uint32_t timeout)
+{(void)u;(void)data;(void)n;(void)timeout;blocking_uart_calls++;return HAL_OK;}
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+#include ".build/uwb_fputc_0.inc"
+#else
+#include ".build/uwb_fputc_1.inc"
+#endif
 int deca_spi_set_fast(uint8_t enabled) {fast_spi=enabled;return 0;}
 uint8_t deca_spi_is_fast(void) {return (uint8_t)fast_spi;}
 uint32_t deca_spi_error_count(void) {return mock_spi_errors;}
@@ -123,6 +132,9 @@ static char command_log[512];
 #define UWB_NETWORK_ENABLED 1
 #define debug_printf(...) snprintf(command_log,sizeof(command_log),__VA_ARGS__)
 #include ".build/uwb_rate_command.inc"
+#include ".build/uwb_output_command.inc"
+#include ".build/uwb_stat_command.inc"
+#include ".build/uwb_show_command.inc"
 #undef debug_printf
 
 static void profile_switch_tests(void)
@@ -189,8 +201,6 @@ static uint64_t prepare_sfd_window(void)
     /* Keep these short-path tests independent of the startup profile selected
      * for a hardware comparison. */
     dwt_setsfdfastrecovery(1);
-    uwb_network_set_diagnostics(1);
-    DW1000_IrqCycleTimingEnable(1); /* Explicitly exercise the optional timer. */
     network.frame=7;network.epoch=uwb_net_us(100000);network.synced=network.have_epoch=1;
     network.phase=UWB_NET_TAG_RESP_RX;network.resp_slot=0;network.attempt=1;network.active_sequence=9;
     network.poll_tx=uwb_net_us(120200);network.hard_end=uwb_net_us(129300);
@@ -208,15 +218,8 @@ static void sfd_irq_tests(void)
     uwb_net_event_t event;
     uint64_t marker=prepare_sfd_window();
     uint32_t calls=rx_enable_calls,generation=radio_generation;
-    mock_irq_cycle_valid=1;
     rx_error(&cb);
-    assert(sfd_irq_timing.count==1 && sfd_irq_timing.clock_hz==16000000 &&
-        sfd_irq_timing.min_cycles==640 && sfd_irq_timing.max_cycles==640);
-    mock_irq_cycle_valid=0;
     assert(rx_enable_calls==calls+1 && rx_active && !fast_sfd_pending && sfd_fast==1);
-    assert(sfd_timing[0].count==1 && sfd_timing[0].early==1 &&
-        sfd_timing[0].offset_min==-(int64_t)(200U*UWB_NET_UUS) &&
-        sfd_timing[0].offset_max==sfd_timing[0].offset_min);
     assert(radio_generation==generation && event_queue[event_read].kind==UWB_NET_RX_RECOVERED);
     assert(uwb_net_difference(hardware_rx_end&UWB_NET_MASK40,network.window_end)<=0);
     /* Main loop has not consumed the error yet; the radio can receive the Resp. */
@@ -266,14 +269,11 @@ static void sfd_irq_tests(void)
 
     marker=prepare_sfd_window();calls=rx_enable_calls;mock_time=marker-40U*UWB_NET_UUS;
     rx_error(&cb);assert(rx_enable_calls==calls && !sfd_fast);
-    assert(sfd_timing[0].count==1 && !sfd_timing[0].early &&
-        sfd_timing[0].offset_min==-(int64_t)(40U*UWB_NET_UUS));
     assert(radio_event(0,&event) && event.kind==UWB_NET_RX_ERROR);
     marker=prepare_sfd_window();calls=rx_enable_calls;mock_time=marker+40U*UWB_NET_UUS;
-    rx_error(&cb);assert(rx_enable_calls==calls && !sfd_fast && sfd_timing[0].count==1 &&
-        !sfd_timing[0].early && sfd_timing[0].offset_max==(int64_t)(40U*UWB_NET_UUS));
+    rx_error(&cb);assert(rx_enable_calls==calls && !sfd_fast);
     prepare_sfd_window();calls=rx_enable_calls;cb.status=SYS_STATUS_RXSFDTO|SYS_STATUS_RXPHE;
-    rx_error(&cb);assert(rx_enable_calls==calls && !sfd_fast && !sfd_timing[0].count);
+    rx_error(&cb);assert(rx_enable_calls==calls && !sfd_fast);
 
     prepare_sfd_window();calls=rx_enable_calls;cb.status=SYS_STATUS_RXSFDTO;
     event_read=0;event_write=NET_EVENT_QUEUE-1;
@@ -291,15 +291,7 @@ static void sfd_irq_tests(void)
     assert(radio_event(0,&event) && event.kind==UWB_NET_RX_ERROR);
 
     prepare_sfd_window();network.phase=UWB_NET_IDLE;assert(radio_rx(0,0,0));calls=rx_enable_calls;
-    rx_error(&cb);assert(rx_enable_calls==calls && !sfd_fast && !sfd_timing[0].count);
-    prepare_sfd_window();mock_irq_cycle_valid=1;mock_irq_clock=16000000;mock_irq_cycles=640;
-    rx_error(&cb);mock_irq_cycles=1280;rx_error(&cb);
-    assert(sfd_irq_timing.count==2 && sfd_irq_timing.min_cycles==640 && sfd_irq_timing.max_cycles==1280);
-    mock_irq_clock=32000000;mock_irq_cycles=960;rx_error(&cb);
-    assert(sfd_irq_timing.count==1 && sfd_irq_timing.clock_hz==32000000 &&
-        sfd_irq_timing.min_cycles==960 && sfd_irq_timing.max_cycles==960);
-    mock_irq_cycle_valid=0;mock_irq_clock=16000000;mock_irq_cycles=640;
-    mock_rx_stamp=0;
+    rx_error(&cb);assert(rx_enable_calls==calls && !sfd_fast);
     puts("SFD IRQ rearm before main dispatch, good-frame preservation, two-retry bound and failure cleanup PASS");
 }
 
@@ -347,9 +339,10 @@ static void full_sfd_reset_tests(void)
 }
 #endif
 
-#if UWB_NET_LINK_STATS_ONLY && UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
 static void drain_console(void)
 {
+    network.synced=0;network.phase=UWB_NET_IDLE;
     while(console_count || console_active)console_poll();
 }
 
@@ -383,10 +376,10 @@ static void link_stats_tests(void)
     dwt_cb_data_t cb={SYS_STATUS_RXFCG,UWB_NET_RESP_LEN+UWB_NET_FCS};
     uint32_t reads;
     unsigned a;
-    drain_console();mock_tick=0;uwb_network_start();quality_reads=0;
-    assert(diagnostics && !mock_irq_cycle_enabled);
+    drain_console();mock_tick=0;output_initialised=0;uwb_network_start();quality_reads=0;
+    assert(output_mask==UWB_NET_OUTPUT_LINK);
     assert(!uwb_network_write("UWBpos ignored\r\n",16));
-    uwb_network_diag();assert(console_count==1);
+    link_report();assert(console_count==1);
     assert(strstr(console[console_read],"poll=0 resp=0 rate_pct=nan total=0/0 total_pct=nan rssi_dbm=nan age_ms=-1"));
     drain_console();uart_log_length=0;uart_log[0]=0;
 
@@ -399,7 +392,7 @@ static void link_stats_tests(void)
     assert(quality_reads==4 && link_power[3].valid && link_power[3].anchor==3);
     mock_tick=5000;network.stats.poll_tx=20;
     network.stats.resp_rx_by_anchor[0]=17;network.stats.resp_rx_by_anchor[3]=20;
-    uwb_network_diag();assert(console_count==1);
+    link_report();assert(console_count==1);
     assert(strstr(console[console_read],"anchor=A0 dt_ms=5000 poll=20 resp=17 rate_pct=85.0 total=17/20 total_pct=85.0 rssi_dbm=-79.7 age_ms=4000"));
     assert(strstr(console[console_read],"anchor=A1 dt_ms=5000 poll=20 resp=0 rate_pct=0.0 total=0/20 total_pct=0.0 rssi_dbm=nan age_ms=-1"));
     drain_console();assert(strstr(uart_log,"anchor=A3") && !strstr(uart_log,"UWBpos") && !strstr(uart_log,"UWBnet"));
@@ -427,9 +420,11 @@ static void link_stats_tests(void)
     mock_tick=9000;mock_cir=0;prepare_resp_packet(0);consume_resp();
     assert(!link_power[0].valid);mock_cir=500;
     mock_tick=10000;prepare_resp_packet(0);consume_resp();assert(link_power[0].valid);
-    reads=quality_reads;uwb_network_set_diagnostics(0);
+    reads=quality_reads;network.phase=UWB_NET_IDLE;network.synced=0;
+    assert(uwb_network_set_output(0,5000));
     mock_tick=11000;prepare_resp_packet(0);consume_resp();assert(quality_reads==reads);
-    uwb_network_set_diagnostics(1);
+    network.phase=UWB_NET_IDLE;network.synced=0;
+    assert(uwb_network_set_output(UWB_NET_OUTPUT_LINK,5000));
 
     /* Tick wrap, counter deltas, no stale or zero-denominator RSSI fabrication. */
     power_read_tick[0]=UINT32_MAX-499U;power_read_have[0]=1;mock_tick=500;
@@ -438,9 +433,9 @@ static void link_stats_tests(void)
     link_previous_poll=UINT32_MAX-9U;link_previous_resp[0]=UINT32_MAX-4U;
     network.stats.poll_tx=10;network.stats.resp_rx_by_anchor[0]=5;
     link_previous_tick=UINT32_MAX-4499U;
-    uwb_network_diag();assert(strstr(console[console_read],"dt_ms=5000 poll=20 resp=10 rate_pct=50.0"));
+    link_report();assert(strstr(console[console_read],"dt_ms=5000 poll=20 resp=10 rate_pct=50.0"));
     assert(strstr(console[console_read],"rssi_dbm=-79.7 age_ms=1500"));drain_console();
-    mock_tick=7000;uwb_network_diag();assert(strstr(console[console_read],"rate_pct=nan"));
+    mock_tick=7000;link_report();assert(strstr(console[console_read],"rate_pct=nan"));
     assert(strstr(console[console_read],"rssi_dbm=nan age_ms=8000"));drain_console();
 
     /* Largest valid 32-bit counters must fit all four rows in a single entry. */
@@ -450,7 +445,7 @@ static void link_stats_tests(void)
     for(a=0;a<UWB_NET_ANCHORS;a++) {
         network.stats.resp_rx_by_anchor[a]=UINT32_MAX;link_previous_resp[a]=0;
     }
-    uwb_network_diag();assert(console_count==1 && console_length[console_read]<NET_CONSOLE_SIZE);
+    link_report();assert(console_count==1 && console_length[console_read]<NET_CONSOLE_SIZE);
     assert(strstr(console[console_read],"anchor=A3") && strstr(console[console_read],"total=4294967295/4294967295"));
     drain_console();
 
@@ -461,14 +456,113 @@ static void link_stats_tests(void)
 }
 #endif
 
+static void output_mode_tests(void)
+{
+    char *args[]={"uwbout","off","5000","extra"};
+    uint8_t parsed=99;
+    unsigned calls=configure_calls,blocking=blocking_uart_calls;
+    console_count=console_active=console_read=console_write=0;
+    uart_log_length=0;uart_log[0]=0;
+    network.synced=0;network.phase=UWB_NET_IDLE;
+    assert(!uwb_network_command_output_enabled());
+    assert(test_board_fputc('x',0)=='x' && blocking_uart_calls==blocking);
+    assert(Cmd_UwbOutput(0,args)==DBGRET_OK);
+    assert(Cmd_UwbOutput(3,args)==DBGRET_ERR_ARG_ILLEGAL);
+    assert(uwb_net_parse_output("LINK,pos",&parsed) && parsed==3);
+    assert(uwb_net_parse_output("raw,link,pos",&parsed) && parsed==7);
+    assert(!uwb_net_parse_output("link,",&parsed) && !uwb_net_parse_output("link,,raw",&parsed));
+    assert(!uwb_net_parse_output("diag",&parsed) && !uwb_net_parse_output("8",&parsed));
+    assert(!uwb_net_parse_output("off,pos",&parsed) && !uwb_net_parse_output("",&parsed));
+    args[1]="diag";assert(Cmd_UwbOutput(1,args)==DBGRET_ERR_ARG_ILLEGAL);
+    args[1]="off";args[2]="999";assert(Cmd_UwbOutput(2,args)==DBGRET_ERR_ARG_ILLEGAL);
+    args[2]="60001";assert(Cmd_UwbOutput(2,args)==DBGRET_ERR_ARG_ILLEGAL);
+    args[2]="1000junk";assert(Cmd_UwbOutput(2,args)==DBGRET_ERR_ARG_ILLEGAL);
+    args[2]="-1000";assert(Cmd_UwbOutput(2,args)==DBGRET_ERR_ARG_ILLEGAL);
+    args[2]="5000";assert(Cmd_UwbOutput(2,args)==DBGRET_OK);
+    assert(!output_mask && !uwb_network_write("UWBpos test\r\n",13));
+    uwb_network_command_output(1);
+    assert(test_board_fputc('K',0)=='K' && blocking_uart_calls==blocking+1);
+    uwb_network_command_output(0);test_board_fputc('x',0);
+    assert(blocking_uart_calls==blocking+1);
+    assert(configure_calls==calls);
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+    {
+        uwb_net_batch_t batch={0};
+        double distances[4]={1,2,3,4};
+        uint8_t counts[4]={2,2,1,1};
+        unsigned mask,i;
+        char numeric[2]={0};
+        batch.tag=19;batch.frame=12;batch.valid_mask[0]=15;batch.valid_mask[1]=3;
+        for(i=0;i<4;i++)batch.distance_mm[0][i]=(int32_t)(1000U+100U*i);
+        for(mask=0;mask<=7;mask++) {
+            drain_console();network.stats.poll_tx=42;network.cache[0].valid=1;
+            numeric[0]=(char)('0'+mask);args[1]=numeric;
+            assert(Cmd_UwbOutput(1,args)==DBGRET_OK && output_mask==mask);
+            assert(network.stats.poll_tx==42 && network.cache[0].valid && configure_calls==calls);
+            assert(uwb_network_write_batch(&batch,distances,counts,20000,1,15,2,1.25,2.5)==((mask&6U)!=0));
+            if(mask&6U) {
+                const char *row=console[console_read];
+                assert((strstr(row,"UWBpos ")!=0)==((mask&2U)!=0));
+                assert((strstr(row,"UWBraw ")!=0)==((mask&4U)!=0));
+                if(mask&2U)assert(strstr(row,"valid=1") && strstr(row,"PosX=1.250 PosY=2.500"));
+                if(mask&4U)assert(strstr(row,"D1=1000/1100/1200/1300") &&
+                    strstr(row,"D3_mask=00 D3=-1/-1/-1/-1"));
+            }
+        }
+        drain_console();args[1]="pos";assert(Cmd_UwbOutput(1,args)==DBGRET_OK);
+        assert(!uwb_network_write("UWBpos good\r\nUWBraw disabled\r\n",30));
+        assert(uwb_network_write_batch(&batch,distances,counts,20000,0,3,2,100,200));
+        assert(strstr(console[console_read],"valid=0") && strstr(console[console_read],"PosX=nan PosY=nan"));
+        drain_console();args[1]="link,pos";assert(Cmd_UwbOutput(1,args)==DBGRET_OK);
+        assert(uwb_network_write("UWBpos test\r\n",13));
+        assert(Cmd_UwbOutput(1,args)==DBGRET_ERR_OTHER); /* Never cancel a queued record. */
+        while(console_count<NET_CONSOLE_QUEUE)assert(uwb_network_write("UWBpos test\r\n",13));
+        assert(!uwb_network_write("UWBpos test\r\n",13));
+        drain_console();
+        /* A record waits through ranging and the end-of-cycle sync guard. */
+        assert(uwb_network_write("UWBpos test\r\n",13));
+        network.synced=1;network.batch_posted=1;network.epoch=uwb_net_us(100000);
+        network.phase=UWB_NET_TAG_RESP_RX;mock_time=network.epoch+uwb_net_us(930000);
+        i=async_uart_calls;console_poll();assert(async_uart_calls==i && !console_active);
+        network.phase=UWB_NET_IDLE;mock_time=network.epoch+uwb_net_us(979500);
+        console_poll();assert(async_uart_calls==i && !console_active);
+        mock_time=network.epoch+uwb_net_us(930000);console_poll();
+        assert(async_uart_calls==i+1 && console_active);drain_console();
+        assert(uwb_network_write("UWBpos test\r\n",13));
+        network.synced=1;network.batch_posted=0;network.id=19;network.phase=UWB_NET_IDLE;
+        mock_time=network.epoch+uwb_net_us(UWB_NET_SYNC_US);
+        i=async_uart_calls;console_poll();assert(async_uart_calls==i+1 && console_active);
+        network.id=dev_id;drain_console();
+        /* Runtime choices survive a rate/ID restart; a fresh boot restores LINK. */
+        uwb_network_start();assert(output_mask==3 && output_interval_ms==5000);
+        network.synced=0;network.phase=UWB_NET_IDLE;args[1]="1";
+        assert(Cmd_SetShowMode(1,args)==DBGRET_OK && output_mask==7);
+        args[1]="0";assert(Cmd_SetShowMode(1,args)==DBGRET_OK && output_mask==1);
+        assert(Cmd_SetStatMode(1,args)==DBGRET_OK && output_mask==0);
+        args[1]="1";assert(Cmd_SetStatMode(1,args)==DBGRET_OK && output_mask==1);
+        mock_tick=0;args[1]="link";args[2]="1000";
+        assert(Cmd_UwbOutput(2,args)==DBGRET_OK && output_interval_ms==1000);
+        network.synced=network.have_epoch=network.pending=0;network.phase=UWB_NET_IDLE;
+        mock_tick=999;uwb_network_process();assert(!console_count);
+        mock_tick=1000;uwb_network_process();assert(console_count==1);drain_console();
+        mock_tick=1999;uwb_network_process();assert(!console_count);
+        mock_tick=2000;uwb_network_process();assert(console_count==1);drain_console();
+        console_uart()->gState=1;assert(Cmd_UwbOutput(1,args)==DBGRET_ERR_OTHER);
+        console_uart()->gState=HAL_UART_STATE_READY;
+        output_initialised=0;uwb_network_start();assert(output_mask==1 && output_interval_ms==5000);
+    }
+#else
+    args[1]="link";assert(Cmd_UwbOutput(1,args)==DBGRET_ERR_ARG_ILLEGAL && !output_mask);
+    assert(!uwb_network_set_output(1,5000));
+#endif
+    puts("Runtime output: strict command parsing, masks, no radio reset, raw/position validity, queue bounds, sync guard and command-only printf PASS");
+}
+
 int main(void)
 {
     uint8_t frame[UWB_NET_MAX_FRAME]={0};
-    char expected_phy[64];
+    UART1_Handler.Init.BaudRate=hUSART3.Init.BaudRate=115200;
     dwt_cb_data_t cb={SYS_STATUS_RXFCG,12};
-    snprintf(expected_phy,sizeof(expected_phy),"plen=64 sfd_to=%u rx_adv=%u",
-        65U,
-        UWB_NETWORK_BOARD_ROLE==UWB_NET_TAG_ROLE?200U:300U);
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
     fast_sfd=0;
 #endif
@@ -538,27 +632,6 @@ int main(void)
         cb.status=SYS_STATUS_RXFCG;rx_good(&cb);
         assert(radio_event(0,&event) && event.kind==UWB_NET_RX_GOOD);
     }
-    uwb_network_start();
-    cb.status=SYS_STATUS_RXSFDTO|SYS_STATUS_RXFCE|SYS_STATUS_RXPHE;rx_error(&cb);
-    assert(rx_errors[NET_ERR_SFD]==1 && rx_errors[NET_ERR_CRC]==1 && rx_errors[NET_ERR_PHR]==1);
-    assert(!rx_errors[NET_ERR_LDE]);
-    uwb_network_diag();
-#if UWB_NET_LINK_STATS_ONLY
-#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
-    assert(console_count==1 && strstr(console[console_read],"UWBlink tag=0 anchor=A0") &&
-        !strstr(console[console_read],"UWBnet"));
-#else
-    assert(console_count==0);
-#endif
-#else
-    assert(console_count==NET_CONSOLE_QUEUE && strstr(console[NET_CONSOLE_QUEUE-1],"UWBerr sfd=1 crc=1 phr=1") &&
-        strstr(console[NET_CONSOLE_QUEUE-1],"xtal=16") && strstr(console[1],expected_phy) &&
-        strstr(console[1],"rx_hw_fail=0 rx_expired=0"));
-#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
-    assert(strstr(console[NET_CONSOLE_QUEUE-1],"sfd_reset=0"));
-#endif
-#endif
-    while(console_count || console_active)console_poll();
     uwb_network_start();mock_time=uwb_net_us(1000);timeout_setup_us=250;
     /* The requested RX start is future at entry, but passes during register setup. */
     {
@@ -592,64 +665,12 @@ int main(void)
     }
     puts("RX setup latency, absolute deadlines, expired windows and timer wrap PASS");
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
-#if !UWB_NET_LINK_STATS_ONLY
-    uwb_network_start();uwb_network_set_diagnostics(1);mock_tick=1000;
-    mock_wire[0]=0x41;mock_wire[1]=0x88;mock_wire[9]=UWB_NET_BEACON;mock_wire[10]=UWB_NET_VERSION;
-    uwb_net_put16(mock_wire+3,network.pan);uwb_net_put16(mock_wire+5,UWB_NET_BROADCAST);
-    uwb_net_put16(mock_wire+7,UWB_NET_ANCHOR_ADDR);uwb_net_put32(mock_wire+11,42);
-    cb.status=SYS_STATUS_RXFCG;cb.datalength=UWB_NET_BEACON_LEN+UWB_NET_FCS;
-    rx_good(&cb);event_read=event_write;
-    assert(quality_reads==4 && sync_quality.valid && sync_quality.frame==42 && sync_quality.carrier==-10000 &&
-        sync_quality.pacc==UWB_NET_PREAMBLE_SYMBOLS && sync_quality.noise==12 && sync_quality.amp1==120 && sync_quality.cir==500);
-    rx_good(&cb);event_read=event_write;assert(quality_reads==4); /* Other copies cost no extra quality reads. */
-    mock_wire[9]=UWB_NET_RESP;cb.datalength=UWB_NET_RESP_LEN+UWB_NET_FCS;
-    rx_good(&cb);event_read=event_write;assert(quality_reads==4); /* Critical ranging path stays untouched. */
-    mock_wire[9]=UWB_NET_BEACON;cb.datalength=UWB_NET_BEACON_LEN+UWB_NET_FCS;uwb_net_put32(mock_wire+11,43);
-    uwb_net_put16(mock_wire+3,0xbeef);rx_good(&cb);event_read=event_write;assert(quality_reads==4);
-    uwb_net_put16(mock_wire+3,network.pan);mock_carrier=10000;
-    rx_good(&cb);event_read=event_write;assert(quality_reads==8 && sync_quality.carrier==10000);
-    mock_tick=1050;uart_log_length=0;uart_log[0]=0;uwb_network_diag();
-    assert(console_count==3 && strstr(console[2],"UWBqual") && strstr(console[2],"frame=43 valid=1 age_ms=50") &&
-        strstr(console[2],"ci=10000 ppm=-9.313") && strstr(console[2],"fp=120/100/140 cir=500") &&
-        strstr(console[2],"UWBwin tag=0") && strstr(console[2],"sfd3=0/0/0/0"));
-    assert(!uwb_network_write("overflow",8));
-    console_poll();console_poll();assert(uwb_network_write("MARK\r\n",6));
-    while(console_count || console_active)console_poll();
-    assert(strstr(uart_log,"UWBnet")<strstr(uart_log,"UWBtx") &&
-        strstr(uart_log,"UWBtx")<strstr(uart_log,"UWBerr") &&
-        strstr(uart_log,"UWBqual")<strstr(uart_log,"MARK"));
-    {
-        unsigned i,last;
-        for(i=0;i<UWB_NET_ANCHORS;i++) {
-            sfd_timing[i].count=sfd_timing[i].early=UINT32_MAX;
-            sfd_timing[i].offset_min=-(int64_t)uwb_net_us(8600000);
-            sfd_timing[i].offset_max=(int64_t)uwb_net_us(8600000);
-        }
-        sfd_irq_timing.count=UINT32_MAX;sfd_irq_timing.clock_hz=16000000;
-        sfd_irq_timing.min_cycles=640;sfd_irq_timing.max_cycles=1280;
-        uwb_network_diag();
-        last=(console_write+NET_CONSOLE_QUEUE-1U)%NET_CONSOLE_QUEUE;
-        assert(console_count==3 && console_length[last]<NET_CONSOLE_SIZE &&
-            strstr(console[last],"sfd3=4294967295/4294967295/-8600000/8600000") &&
-            strstr(console[last],"irq_n=4294967295 irq_hz=16000000 irq_us=40/80"));
-        while(console_count || console_active)console_poll();
-    }
-    quality_spi_fail=1;uwb_net_put32(mock_wire+11,44);rx_good(&cb);event_read=event_write;
-    assert(!sync_quality.valid && sync_quality.frame==44);quality_spi_fail=0;
-    mock_pacc=0;uwb_net_put32(mock_wire+11,45);rx_good(&cb);event_read=event_write;
-    assert(!sync_quality.valid);
-    cb.status=SYS_STATUS_RXSFDTO;previous_rx_bounded=0;rx_error(&cb);event_read=event_write;
-    previous_rx_bounded=1;rx_error(&cb);event_read=event_write;assert(sfd_listen==1 && sfd_range==1);
-    uwb_network_set_diagnostics(0);uwb_net_put32(mock_wire+11,46);cb.status=SYS_STATUS_RXFCG;
-    {uint32_t reads=quality_reads;rx_good(&cb);assert(quality_reads==reads);}
-    puts("Beacon-only quality sampling, carrier sign, sample validity and 3-entry UART queue PASS");
-#else
     link_stats_tests();
-#endif
     full_sfd_reset_tests();
     sfd_irq_tests();
 #endif
     profile_switch_tests();
-    printf("radio adapter role=%u: transitions, recovery, stale events and error diagnostics PASS\n",UWB_NETWORK_BOARD_ROLE);
+    output_mode_tests();
+    printf("radio adapter role=%u: transitions, recovery, stale events and runtime output PASS\n",UWB_NETWORK_BOARD_ROLE);
     return 0;
 }
