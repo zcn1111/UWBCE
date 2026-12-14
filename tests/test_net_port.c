@@ -10,7 +10,10 @@ mock_exti_t mock_exti;
 mock_syscfg_t mock_syscfg;
 UART_HandleTypeDef UART1_Handler,hUSART3;
 struct mock_config g_DevConfig={0xdeca,16500,0,0,{0}};
-uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time,ShowRanging;
+uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time;
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+uint8_t ShowRanging;
+#endif
 uint32_t inst_resp_rx_timeout,inst_final_rx_timeout,inst_data_interval;
 uint64_t inst_poll2final_time;
 static dwt_config_t applied_phy;

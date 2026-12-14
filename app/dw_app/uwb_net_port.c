@@ -24,15 +24,16 @@ static volatile uint32_t radio_generation,stale_events;
 static volatile uint8_t event_read,event_write;
 static volatile uint32_t event_overrun;
 static volatile uint8_t rx_active,tx_active,fast_sfd_pending;
-static uint8_t previous_rx_bounded;
 static uint16_t configured_rx_timeout;
 static uint8_t rx_timeout_configured;
 static uint32_t rx_guard_fallback;
 static uint32_t rx_hw_fail,rx_expired;
 static volatile uint8_t output_mask;
 static uint8_t output_initialised,command_output;
-static uint32_t output_interval_ms=UWB_NET_LINK_INTERVAL_MS,link_output_tick;
+static uint32_t output_interval_ms=UWB_NET_LINK_INTERVAL_MS;
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+static uint32_t link_output_tick;
+static uint8_t previous_rx_bounded;
 static void link_report(void);
 #endif
 static char console[NET_CONSOLE_QUEUE][NET_CONSOLE_SIZE];
@@ -188,7 +189,10 @@ static int radio_rx(void *context,uint64_t start,uint64_t end)
     if(sfd_window_end!=end) {sfd_window_end=end;sfd_fast_count=0;}
 #endif
     radio_generation++;
-    rx_active=1;previous_rx_bounded=(uint8_t)(end!=0);
+    rx_active=1;
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+    previous_rx_bounded=(uint8_t)(end!=0);
+#endif
     result=dwt_rxenable(mode)==DWT_SUCCESS;
     if(!result) {rx_active=0;rx_hw_fail++;}
     return result;
@@ -442,10 +446,11 @@ void uwb_network_start(void)
     inst_data_interval=profile->resp_interval_uus;
     inst_poll2final_time=(uint64_t)profile->final_uus*UWB_NET_UUS;
     radio_generation=stale_events=0;
-    rx_active=tx_active=0;fast_sfd_pending=0;previous_rx_bounded=0;
+    rx_active=tx_active=0;fast_sfd_pending=0;
     rx_timeout_configured=0;configured_rx_timeout=0;
     rx_guard_fallback=rx_hw_fail=rx_expired=0;
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+    previous_rx_bounded=0;
     sfd_window_end=0;sfd_fast_count=0;sfd_fast=0;
     memset(event_power,0,sizeof(event_power));memset(&pending_power,0,sizeof(pending_power));
     memset(link_power,0,sizeof(link_power));memset(power_read_tick,0,sizeof(power_read_tick));
@@ -474,8 +479,10 @@ void uwb_network_start(void)
         output_interval_ms=UWB_NET_LINK_INTERVAL_MS;output_initialised=1;
     }
     g_DevConfig.StatisticsMode=(uint8_t)((output_mask&UWB_NET_OUTPUT_LINK)!=0);
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
     ShowRanging=(uint8_t)((output_mask&(UWB_NET_OUTPUT_POS|UWB_NET_OUTPUT_RAW))!=0);
     link_output_tick=HAL_GetTick();
+#endif
     range_status=RANGE_NULL;
     if(!primask)__enable_irq();
 }
@@ -540,9 +547,12 @@ int uwb_network_set_output(uint8_t mask,uint32_t interval_ms)
         for(a=0;a<UWB_NET_ANCHORS;a++)link_previous_resp[a]=network.stats.resp_rx_by_anchor[a];
     }
 #endif
-    output_mask=mask;output_interval_ms=interval_ms;link_output_tick=HAL_GetTick();
+    output_mask=mask;output_interval_ms=interval_ms;
     g_DevConfig.StatisticsMode=(uint8_t)((mask&UWB_NET_OUTPUT_LINK)!=0);
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
     ShowRanging=(uint8_t)((mask&(UWB_NET_OUTPUT_POS|UWB_NET_OUTPUT_RAW))!=0);
+    link_output_tick=HAL_GetTick();
+#endif
     if(!primask)__enable_irq();
     return 1;
 }

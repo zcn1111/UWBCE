@@ -65,7 +65,10 @@ typedef struct {uint32_t status;uint16_t datalength;} dwt_cb_data_t;
 typedef void (*mock_callback_t)(const dwt_cb_data_t *);
 extern UART_HandleTypeDef UART1_Handler,hUSART3;
 extern struct mock_config {uint16_t PanID,AntDelay;uint8_t DeviceMode,StatisticsMode;dwt_config_t DwConfig;} g_DevConfig;
-extern uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time,ShowRanging;
+extern uint8_t instance_mode,dev_id,anc_id,tag_id,sos,alarm,user_data[10],inst_ch,inst_prf,inst_dataRate,inst_one_slot_time;
+#if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
+extern uint8_t ShowRanging;
+#endif
 extern uint32_t inst_resp_rx_timeout,inst_final_rx_timeout,inst_data_interval;
 extern uint64_t inst_poll2final_time;
 extern int range_status,distance_offset_cm;
