@@ -8,12 +8,12 @@ static const uwb_net_profile_t profiles[2] = {
      6800, UWB_NET_PREAMBLE_SYMBOLS, UWB_NET_PAC_SYMBOLS, UWB_NET_SFD_SYMBOLS, UWB_NET_SFD_TIMEOUT_SYMBOLS,
      UWB_NET_RANGE_US, UWB_NET_TAG_US, UWB_NET_POLL_US, UWB_NET_HARD_STOP_US, 150,
      1000, 1100, UWB_NET_RX_ADVANCE_UUS, UWB_NET_RESP_TIMEOUT_UUS,
-     UWB_NET_FINAL_UUS, UWB_NET_FINAL_START_UUS, UWB_NET_FINAL_TIMEOUT_UUS},
+     UWB_NET_FINAL_UUS, UWB_NET_FINAL_START_UUS, UWB_NET_FINAL_TIMEOUT_UUS, 20000},
     /* 1024-symbol SHR needs >1 ms BEFORE every RMARKER, including Poll.
-     * 2 ms response spacing leaves time for the previous payload and RX setup. */
-    {UWB_NET_PROFILE_850K, 3, 2, 850, 1024, 32, 16, 1009,
-     15000, 45000, 1500, 14500, 1300,
-     2500, 2000, 1300, 2000, 11000, 9700, 2200}
+     * Four 12 ms rounds replace the former three-round 850K profile. */
+    {UWB_NET_PROFILE_850K, 4, 3, 850, 1024, 32, 16, 1009,
+     12000, 48000, 1300, 11700, 1300,
+     2000, 1700, 1200, 1700, 9000, 7800, 2100, 2000}
 };
 
 const uwb_net_profile_t *uwb_net_profile(uint8_t id)
@@ -563,11 +563,22 @@ int uwb_net_take_batch(uwb_net_t *n,uwb_net_batch_t *batch)
 int uwb_net_background_allowed(const uwb_net_t *n)
 {
     int64_t age;
+    uint32_t start_us;
     if(n->phase!=UWB_NET_IDLE) return 0;
     if(!n->synced) return 1;
     age=uwb_net_difference(n->port.now(n->port.context),n->epoch);
-    if(n->role==UWB_NET_TAG_ROLE)
-        return n->batch_posted && age<(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US-20000);
+    if(n->role==UWB_NET_TAG_ROLE) {
+        start_us=UWB_NET_SYNC_US+(uint32_t)n->id*n->profile->tag_us;
+        /* The 12 ms profile leaves only 20 ms after T19. Permit commands and
+         * draining last cycle's output before this tag's slot as well; retain
+         * a 20 ms command guard plus the radio preparation time. */
+        if(n->profile->background_guard_us<20000U &&
+            start_us>UWB_NET_POLL_PREPARE_US+UWB_NET_COMMAND_GUARD_US &&
+            age>=(int64_t)uwb_net_us(UWB_NET_SYNC_US) &&
+            age<(int64_t)uwb_net_us(start_us-UWB_NET_POLL_PREPARE_US-UWB_NET_COMMAND_GUARD_US))return 1;
+        return n->batch_posted &&
+            age<(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US-n->profile->background_guard_us);
+    }
     return age>=(int64_t)uwb_net_us(UWB_NET_SYNC_US+UWB_NET_TAGS*n->profile->tag_us) &&
-        age<(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US-20000);
+        age<(int64_t)uwb_net_us(UWB_NET_SUPERFRAME_US-n->profile->background_guard_us);
 }

@@ -79,6 +79,8 @@ static int send(void *p,const uint8_t *wire,uint16_t len,uint64_t marker)
         uint64_t nominal=(d->net.epoch+uwb_net_us(offsets[d->net.beacon_next-1U]))&UWB_NET_MASK40;
         assert(llabs(uwb_net_difference(marker,nominal))<(int64_t)uwb_net_us(1));
     }
+    /* A new frame must not expose the previous frame's fourth distance. */
+    if(wire[9]==UWB_NET_RESP && wire[15]==1)assert(!wire[25]);
     if(wire[9]!=UWB_NET_BEACON) {
         unsigned tag=d->net.role==UWB_NET_TAG_ROLE?d->net.id:d->net.active_tag;
         uint64_t subslot=(d->net.epoch+uwb_net_us(UWB_NET_SYNC_US+tag*d->net.profile->tag_us+
@@ -155,6 +157,19 @@ static void hardware(void)
                 if((scenario==17 || scenario==18) && s->wire[9]==UWB_NET_BEACON && uwb_net_get32(s->wire+11)==1) {
                     if(scenario==17)d->packet.data[48]^=1; /* Profile selector mismatch. */
                     else d->packet.data[40]^=1; /* Same PHY, incompatible schedule. */
+                }
+                if(scenario==19 && s->wire[9]==UWB_NET_RESP && s->net.id==0 &&
+                    s->wire[15]==1 && uwb_net_get16(s->wire+5)==0) {
+                    /* Even a valid, plausible old distance is not a new sample. */
+                    uwb_net_put32(d->packet.data+18,uwb_net_get32(s->wire+11)-1U);
+                    d->packet.data[22]=4;d->packet.data[25]=1;
+                    uwb_net_put16(d->packet.data+23,(uint16_t)(uwb_net_get16(s->wire+16)-1U));
+                    uwb_net_put32(d->packet.data+26,5000);
+                }
+                if(scenario==20 && s->wire[9]==UWB_NET_BEACON && uwb_net_get32(s->wire+11)==1) {
+                    /* An older three-round node uses the same rate/profile ID. */
+                    uwb_net_put32(d->packet.data+36,45000);
+                    uwb_net_put32(d->packet.data+40,15000);
                 }
                 d->packet_pending=1;d->packet_generation=d->generation;d->packet_time=finished;
             }
@@ -238,7 +253,8 @@ static void network_test(unsigned fault,int wrap,uint8_t profile_id)
         uwb_net_init_profile(&d->net,&port,(uint8_t)(i<4?1:0),(uint8_t)(i<4?i:i-4),PAN,16500,profile_id);
         if(scenario==9 && i>=4)d->net.sequence=65533U;
     }
-    for(step=0;step<99500;step++) {
+    /* Include T19's second batch at 1.990 s with the 980 ms schedule. */
+    for(step=0;step<100000;step++) {
         physical=begin+uwb_net_us(step*20U);hardware();inject_error();
         for(i=0;i<DEVICES;i++) {
             /* A stalled main loop misses one opportunity, never sends it late. */
@@ -249,9 +265,9 @@ static void network_test(unsigned fault,int wrap,uint8_t profile_id)
         }
     }
     for(i=4;i<DEVICES;i++) {
-        assert(devices[i].batches==((scenario==2 || scenario==14 || scenario==17 || scenario==18)?1U:2U));
-        assert(devices[i].valid_batches==((scenario==2 || scenario==3 || scenario==14 || scenario==17 || scenario==18)?1U:2U));
-        assert(devices[i].net.stats.poll_tx==((scenario==2 || scenario==3 || scenario==14 || scenario==17 || scenario==18)?devices[i].net.profile->attempts:
+        assert(devices[i].batches==((scenario==2 || scenario==14 || scenario==17 || scenario==18 || scenario==20)?1U:2U));
+        assert(devices[i].valid_batches==((scenario==2 || scenario==3 || scenario==14 || scenario==17 || scenario==18 || scenario==20)?1U:2U));
+        assert(devices[i].net.stats.poll_tx==((scenario==2 || scenario==3 || scenario==14 || scenario==17 || scenario==18 || scenario==20)?devices[i].net.profile->attempts:
             2U*devices[i].net.profile->attempts-((scenario==8 && i==4)?1U:0U)));
         assert(!devices[i].net.stats.deadline && !devices[i].net.stats.tx_late);
         if(scenario==12 || scenario==13 || scenario==15)assert(devices[i].net.stats.final_tx==2U*devices[i].net.profile->attempts);
@@ -268,6 +284,7 @@ static void network_test(unsigned fault,int wrap,uint8_t profile_id)
         total+=devices[i].batches;
     }
     if(scenario==5 || scenario==16)assert(error_injected && devices[4].net.stats.rx_error);
+    if(scenario==19)assert(devices[4].net.stats.stale_result>=2);
     assert(devices[0].net.stats.beacon_tx==6);
     printf("network rate=%u scenario=%u wrap=%d batches=%u PASS\n",devices[0].net.profile->rate_kbps,scenario,wrap,total);
 }
@@ -302,7 +319,7 @@ int main(void)
 {
     unit_tests();
     for(uint8_t p=0;p<=UWB_NET_PROFILE_850K;p++) {
-        for(unsigned s=0;s<=18;s++)network_test(s,0,p);
+        for(unsigned s=0;s<=20;s++)network_test(s,0,p);
         network_test(0,1,p);
     }
     return 0;

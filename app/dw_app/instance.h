@@ -50,7 +50,9 @@
 
 #if defined (LD_PA)
 #define ANT_DLY                         16500	//默认16500
-#define TX_POWER                        0X9c9c9c9c
+/* DW1000 UM v2.18 Fig. 26: +3 dB vs 0x9C (5+14 -> 7.5+14.5 dB).
+ * Shared TX setting for both 850K and 6.8M; external PA output needs measurement. */
+#define TX_POWER                        0x7D7D7D7DUL
 #endif
 
 

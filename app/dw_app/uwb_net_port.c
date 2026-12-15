@@ -9,8 +9,9 @@
 #define NET_RX_ARM_GUARD_US 100U
 #define NET_SFD_FAST_LEAD_UUS 120U
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
-/* One queue entry holds the paired UWBpos and UWBraw records. */
-#define NET_CONSOLE_SIZE 768U
+/* Holds paired position/raw records or four complete link rows including
+ * antenna-feed and DW1000 power estimates plus the assumed RX net gain. */
+#define NET_CONSOLE_SIZE 896U
 #define NET_CONSOLE_QUEUE 3U
 #else
 #define NET_CONSOLE_SIZE 384U
@@ -389,14 +390,14 @@ static void console_poll(void)
         uint32_t bits=uart->Init.WordLength==UART_WORDLENGTH_9B?11U:10U;
         uint64_t current=radio_now(0),boundary;
         int64_t age=uwb_net_difference(current,network.epoch);
-        uint32_t end_us=UWB_NET_SUPERFRAME_US-20000U;
+        uint32_t end_us=UWB_NET_SUPERFRAME_US-network.profile->background_guard_us;
         uint32_t duration;
         if(network.role==UWB_NET_TAG_ROLE) {
             uint32_t start_us=UWB_NET_SYNC_US+(uint32_t)network.id*network.profile->tag_us;
             if(age>=(int64_t)uwb_net_us(UWB_NET_SYNC_US) &&
                 age<(int64_t)uwb_net_us(start_us-UWB_NET_POLL_PREPARE_US))
                 /* Drain an older record after sync, before this tag prepares
-                 * its next Poll. T19 need not fit every row into 60 ms. */
+                 * its next Poll. T19 need not fit every row into the tail. */
                 end_us=start_us-UWB_NET_POLL_PREPARE_US;
             else if(!network.batch_posted || age<(int64_t)uwb_net_us(start_us+network.profile->tag_us))return;
         } else if(age<(int64_t)uwb_net_us(UWB_NET_SYNC_US+UWB_NET_TAGS*network.profile->tag_us))return;
@@ -560,7 +561,7 @@ int uwb_network_set_output(uint8_t mask,uint32_t interval_ms)
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
 static void link_report(void)
 {
-    char line[NET_CONSOLE_SIZE],rate[16],total_rate[16],rssi[24],age[16];
+    char line[NET_CONSOLE_SIZE],rate[16],total_rate[16],rssi[24],rssi_dw[24],age[16];
     uint32_t tick=HAL_GetTick(),poll=network.stats.poll_tx;
     uint32_t delta_poll=poll-link_previous_poll,elapsed=tick-link_previous_tick;
     unsigned a;
@@ -574,22 +575,26 @@ static void link_report(void)
         else memcpy(rate,"nan",4);
         if(poll)snprintf(total_rate,sizeof(total_rate),"%.1f",100.0*(double)received/(double)poll);
         else memcpy(total_rate,"nan",4);
-        memcpy(rssi,"nan",4);memcpy(age,"-1",3);
+        memcpy(rssi,"nan",4);memcpy(rssi_dw,"nan",4);memcpy(age,"-1",3);
         if(power->sampled) {
             uint32_t sample_age=tick-power->tick;
             snprintf(age,sizeof(age),"%lu",(unsigned long)sample_age);
             if(power->valid && sample_age<=UWB_NET_RSSI_MAX_AGE_MS) {
-                /* DW1000 UM 4.7.2, PRF64: raw receive-power estimate in dBm.
-                 * No speculative strong-signal or external-LNA correction. */
+                /* PRF64 DW1000-side estimate; the second value refers it back
+                 * to the antenna feed using the board's assumed net RX gain.
+                 * This does not correct strong-signal compression or measure
+                 * free-space power density / the antenna's directional gain. */
                 double value=10.0*log10((double)power->cir*131072.0/
                     ((double)power->pacc*(double)power->pacc))-121.74;
-                snprintf(rssi,sizeof(rssi),"%.1f",value);
+                snprintf(rssi_dw,sizeof(rssi_dw),"%.1f",value);
+                snprintf(rssi,sizeof(rssi),"%.1f",value-UWB_NET_RX_FRONTEND_GAIN_DB);
             }
         }
         written=snprintf(line+length,sizeof(line)-(size_t)length,
-            "UWBlink tag=%u anchor=A%u dt_ms=%lu poll=%lu resp=%lu rate_pct=%s total=%lu/%lu total_pct=%s rssi_dbm=%s age_ms=%s frame=%lu\r\n",
+            "UWBlink tag=%u anchor=A%u dt_ms=%lu poll=%lu resp=%lu rate_pct=%s total=%lu/%lu total_pct=%s rssi_dbm=%s rssi_dw_dbm=%s rx_gain_db=%.1f age_ms=%s frame=%lu\r\n",
             (unsigned)network.id,a,(unsigned long)elapsed,(unsigned long)delta_poll,(unsigned long)delta_resp,
-            rate,(unsigned long)received,(unsigned long)poll,total_rate,rssi,age,(unsigned long)network.frame);
+            rate,(unsigned long)received,(unsigned long)poll,total_rate,rssi,rssi_dw,
+            (double)UWB_NET_RX_FRONTEND_GAIN_DB,age,(unsigned long)network.frame);
         if(written<=0 || written>=(int)sizeof(line)-length)return;
         length+=written;
     }

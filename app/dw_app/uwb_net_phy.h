@@ -3,6 +3,14 @@
 
 #include "uwb_net.h"
 
+/* Nominal net RX gain from antenna feed to DW1000 RF pins at CH2 (~4 GHz).
+ * ZD4337 RX gain is typically 21 dB at 3.3 V / 25 C. Replace with measured
+ * net gain, including matching/balun/trace losses, when calibrated. Do not
+ * include the OA-U68 antenna's directional gain in this receiver offset. */
+#ifndef UWB_NET_RX_FRONTEND_GAIN_DB
+#define UWB_NET_RX_FRONTEND_GAIN_DB 21.0
+#endif
+
 /* The on-air PHY is shared. The receiver-only SFD timeout is selected by role
  * so a TAG comparison does not change ANCHOR reception. */
 #define UWB_NET_PHY_CONFIG { \
