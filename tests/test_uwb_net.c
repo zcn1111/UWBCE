@@ -167,9 +167,9 @@ static void hardware(void)
                     uwb_net_put32(d->packet.data+26,5000);
                 }
                 if(scenario==20 && s->wire[9]==UWB_NET_BEACON && uwb_net_get32(s->wire+11)==1) {
-                    /* An older three-round node uses the same rate/profile ID. */
-                    uwb_net_put32(d->packet.data+36,45000);
-                    uwb_net_put32(d->packet.data+40,15000);
+                    /* A former four-round node uses the same rate/profile ID. */
+                    uwb_net_put32(d->packet.data+36,48000);
+                    uwb_net_put32(d->packet.data+40,12000);
                 }
                 d->packet_pending=1;d->packet_generation=d->generation;d->packet_time=finished;
             }
@@ -253,7 +253,7 @@ static void network_test(unsigned fault,int wrap,uint8_t profile_id)
         uwb_net_init_profile(&d->net,&port,(uint8_t)(i<4?1:0),(uint8_t)(i<4?i:i-4),PAN,16500,profile_id);
         if(scenario==9 && i>=4)d->net.sequence=65533U;
     }
-    /* Include T19's second batch at 1.990 s with the 980 ms schedule. */
+    /* Include T19's complete second batch under both profiles. */
     for(step=0;step<100000;step++) {
         physical=begin+uwb_net_us(step*20U);hardware();inject_error();
         for(i=0;i<DEVICES;i++) {

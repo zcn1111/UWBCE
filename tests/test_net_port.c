@@ -168,15 +168,15 @@ static void profile_switch_tests(void)
     network.cache[0].valid=1;network.pending=1;network.stats.poll_tx=123;
     event_write=1;event_read=0;
     assert(Cmd_UwbRate(1,args)==DBGRET_OK && strstr(command_log,"kbps=850") &&
-        strstr(command_log,"rounds=4 samples=3") && strstr(command_log,"slot_us=12000 tag_us=48000"));
+        strstr(command_log,"rounds=3 samples=2") && strstr(command_log,"slot_us=15000 tag_us=45000"));
     assert(configure_calls==before+1 && applied_phy.dataRate==DWT_BR_850K);
     assert(applied_phy.txPreambLength==DWT_PLEN_1024 && applied_phy.rxPAC==DWT_PAC32 && applied_phy.sfdTO==1009);
-    assert(network.profile==uwb_net_profile(UWB_NET_PROFILE_850K) && network.profile->attempts==4);
+    assert(network.profile==uwb_net_profile(UWB_NET_PROFILE_850K) && network.profile->attempts==3);
     assert(!network.batch.valid_mask[0] && !network.completed.valid_mask[0] &&
         !network.cache[0].valid && !network.pending && !network.stats.poll_tx && event_read==event_write);
     assert(network.synced==(UWB_NETWORK_BOARD_ROLE==UWB_NET_ANCHOR_ROLE && dev_id==0));
     /* Saved DwConfig is the startup selector; no structure size migration. */
-    uwb_network_start();assert(applied_phy.dataRate==DWT_BR_850K && network.profile->samples==3);
+    uwb_network_start();assert(applied_phy.dataRate==DWT_BR_850K && network.profile->samples==2);
     network.synced=0;network.phase=UWB_NET_IDLE;
     before=configure_calls;
     assert(uwb_network_set_rate(850) && configure_calls==before);
@@ -561,32 +561,47 @@ static void output_mode_tests(void)
     puts("Runtime output: strict command parsing, masks, no radio reset, raw/position validity, queue bounds, sync guard and command-only printf PASS");
 }
 
-static void four_round_background_tests(void)
+static void three_round_background_tests(void)
 {
     const uwb_net_profile_t *p=uwb_net_profile(UWB_NET_PROFILE_850K);
-    assert(p->attempts==4 && p->samples==3 && p->range_us==12000 && p->tag_us==48000);
-    assert(UWB_NET_SYNC_US+UWB_NET_TAGS*p->tag_us==980000);
+    assert(p->attempts==3 && p->samples==2 && p->range_us==15000 && p->tag_us==45000);
+    assert(UWB_NET_SYNC_US+UWB_NET_TAGS*p->tag_us==920000);
     g_DevConfig.DwConfig.dataRate=DWT_BR_850K;uwb_network_start();
     network.synced=1;network.phase=UWB_NET_IDLE;network.epoch=uwb_net_us(100000);
     network.batch_posted=1;network.id=19;
-    mock_time=network.epoch+uwb_net_us(980000);assert(uwb_network_command_allowed());
-    mock_time=network.epoch+uwb_net_us(997999);assert(uwb_network_command_allowed());
-    mock_time=network.epoch+uwb_net_us(998000);assert(!uwb_network_command_allowed());
+    mock_time=network.epoch+uwb_net_us(920000);assert(uwb_network_command_allowed());
+    mock_time=network.epoch+uwb_net_us(979999);assert(uwb_network_command_allowed());
+    mock_time=network.epoch+uwb_net_us(980000);assert(!uwb_network_command_allowed());
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
     {
         uwb_net_batch_t batch={0};
-        double distances[4]={75,75,75,75};uint8_t counts[4]={3,3,3,3};
+        double distances[4]={75,75,75,75};uint8_t counts[4]={2,2,2,2};
         unsigned calls=async_uart_calls;
         network.synced=0;assert(uwb_network_set_output(6,5000));
         batch.tag=19;batch.frame=2;
-        for(unsigned s=0;s<3;s++) {
+        for(unsigned s=0;s<2;s++) {
             batch.valid_mask[s]=15;
             for(unsigned a=0;a<4;a++)batch.distance_mm[s][a]=75000;
         }
-        assert(uwb_network_write_batch(&batch,distances,counts,945300,1,15,2,50,50));
-        assert(strstr(console[console_read],"D3_mask=0F D3=75000/75000/75000/75000"));
-        assert(console_length[console_read]>207); /* More than the 18 ms UART tail. */
-        network.synced=1;mock_time=network.epoch+uwb_net_us(980000);
+        assert(uwb_network_write_batch(&batch,distances,counts,884000,1,15,2,50,50));
+        assert(strstr(console[console_read],"D3_mask=00 D3=-1/-1/-1/-1"));
+        network.synced=1;mock_time=network.epoch+uwb_net_us(920000);
+        console_poll();assert(async_uart_calls==calls+1 && console_active);
+        mock_time=network.epoch+uwb_net_us(960000);console_poll();
+        assert(!console_count && uwb_network_command_allowed());
+        /* The largest four-row LINK record still needs a later UART window. */
+        network.synced=0;assert(uwb_network_set_output(UWB_NET_OUTPUT_LINK,5000));
+        mock_tick=UINT32_MAX;network.frame=UINT32_MAX;
+        network.stats.poll_tx=UINT32_MAX;link_previous_poll=link_previous_tick=0;
+        for(unsigned a=0;a<4;a++) {
+            network.stats.resp_rx_by_anchor[a]=UINT32_MAX;link_previous_resp[a]=0;
+            link_power[a].sampled=link_power[a].valid=1;
+            link_power[a].tick=UINT32_MAX-5000U;
+            link_power[a].cir=1;link_power[a].pacc=4095;
+        }
+        link_report();assert(console_count==1 && console_length[console_read]==856);
+        calls=async_uart_calls;
+        network.synced=1;mock_time=network.epoch+uwb_net_us(920000);
         console_poll();assert(async_uart_calls==calls && !console_active);
         assert(!uwb_network_command_allowed());
         /* Complete this record next cycle, before T19's Poll preparation. */
@@ -594,18 +609,19 @@ static void four_round_background_tests(void)
         mock_time=network.epoch+uwb_net_us(20000);console_poll();
         assert(async_uart_calls==calls+1 && console_active);
         mock_time=network.epoch+uwb_net_us(100000);console_poll();
-        assert(!console_count && uwb_network_command_allowed());
-        mock_time=network.epoch+uwb_net_us(909999);assert(uwb_network_command_allowed());
-        mock_time=network.epoch+uwb_net_us(910000);assert(!uwb_network_command_allowed());
+        assert(!console_count && !uwb_network_command_allowed());
+        network.batch_posted=1;
+        mock_time=network.epoch+uwb_net_us(920000);assert(uwb_network_command_allowed());
+        network.batch_posted=0;
         network.id=0;mock_time=network.epoch+uwb_net_us(20000);
         assert(!uwb_network_command_allowed()); /* No unsigned pre-slot underflow. */
     }
 #else
-    mock_time=network.epoch+uwb_net_us(979999);assert(!uwb_network_command_allowed());
+    mock_time=network.epoch+uwb_net_us(919999);assert(!uwb_network_command_allowed());
 #endif
     network.id=dev_id;network.synced=0;g_DevConfig.DwConfig.dataRate=DWT_BR_6M8;
     uwb_network_start();
-    puts("850K four rounds: 980 ms schedule, T19 three-sample output, command windows and sync guard PASS");
+    puts("850K three rounds: 920 ms schedule, T19 two-sample output, long LINK deferral and sync guard PASS");
 }
 
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
@@ -776,7 +792,7 @@ int main(void)
 #endif
     profile_switch_tests();
     output_mode_tests();
-    four_round_background_tests();
+    three_round_background_tests();
 #if UWB_NETWORK_BOARD_ROLE == UWB_NET_TAG_ROLE
     rssi_frontend_tests();
 #endif

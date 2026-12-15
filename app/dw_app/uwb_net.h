@@ -35,7 +35,6 @@ int uwb_net_parse_output(const char *text, uint8_t *mask);
 #define UWB_NET_SYNC_US             20000UL
 #define UWB_NET_BEACON_PREPARE_US   2000UL
 #define UWB_NET_POLL_PREPARE_US     2000UL
-#define UWB_NET_COMMAND_GUARD_US    20000UL
 #define UWB_NET_TAG_US              40000UL
 #define UWB_NET_RANGE_US            10000UL
 #define UWB_NET_POLL_US             200UL
